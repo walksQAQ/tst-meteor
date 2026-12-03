@@ -2,7 +2,9 @@
 -- MeteorMiner.lua —— 基于 TST 激光陨星采矿场的自动坠星（血魔法陨星仪式）
 --
 -- 适用：GTNH 2.9.x + Twist Space Technology（激光陨星采矿场）+ 血魔法
--- 运行：OpenOS（OC 1.7.x），建议 Tier 2 以上电脑 + 两块屏幕拼一起
+-- 运行：OpenOS（OC 1.7.x），Tier 2 以上电脑 + GPU
+--
+-- 界面：语义配色 + 分组件指纹增量重绘（只重画变了的那块，输入不卡）
 --
 -- 它做的事：
 --   1. 读宝珠里的灵魂网络 LP，够不够买下一颗陨星
@@ -16,29 +18,31 @@
 
 local component = require("component")
 local event = require("event")
-local term = require("term")
 local computer = require("computer")
 local serialization = require("serialization")
 local sides = require("sides")
+local unicode = require("unicode")
 
-local VERSION = "v0.1"
+local VERSION = "v0.2-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
 --=============================================================================
 -- 小工具
 --=============================================================================
-local function clamp(v, lo, hi) if v < lo then return lo elseif v > hi then return hi end return v end
+local function clamp(v, lo, hi)
+    if v < lo then return lo elseif v > hi then return hi end
+    return v
+end
 
 local function fmt(n)
     n = math.floor(tonumber(n) or 0)
-    local s = tostring(n)
-    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-    if out:sub(1, 1) == "," then out = out:sub(2) end
-    return out
+    local negative = n < 0
+    local text = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    if text:sub(1, 1) == "," then text = text:sub(2) end
+    return (negative and "-" or "") .. text
 end
 
---- 大数字缩写：1.2M / 34.5K
 local function compact(n)
     n = tonumber(n) or 0
     local abs = math.abs(n)
@@ -48,25 +52,18 @@ local function compact(n)
     return tostring(math.floor(n))
 end
 
-local function now() return computer.uptime() end
-
 local function clock(seconds)
-    seconds = math.max(0, math.floor(seconds))
+    seconds = math.max(0, math.floor(seconds or 0))
     local m = math.floor(seconds / 60)
     local s = seconds % 60
-    if m >= 60 then
-        return string.format("%d:%02d:%02d", math.floor(m / 60), m % 60, s)
-    end
+    if m >= 60 then return string.format("%dh%02dm", math.floor(m / 60), m % 60) end
     return string.format("%d:%02d", m, s)
 end
 
-local function exists(path)
-    local ok, result = pcall(function()
-        local f = io.open(path, "r")
-        if f then f:close() return true end
-        return false
-    end)
-    return ok and result
+local function now() return computer.uptime() end
+
+local function rect(x, y, w, h)
+    return { x = x, y = y, w = w, h = h }
 end
 
 --=============================================================================
@@ -74,192 +71,421 @@ end
 --=============================================================================
 local DICT = {
     zh = {
-        app         = "陨星自动开采",
-        p_status    = "状态",
-        p_miner     = "采矿机",
-        p_lp        = "灵魂网络",
-        p_offer     = "祭品",
-        p_log       = "日志",
-        p_ctrl      = "操作",
-        st_idle     = "待机",
-        st_landing  = "陨星落地中",
-        st_start    = "等采矿机启动",
-        st_mining   = "开采中",
-        st_paused   = "已暂停",
-        st_error    = "出错中断",
-        st_setup    = "等待配线",
-        msg_pause   = "已暂停（空格继续）",
-        msg_resume  = "已继续",
-        msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R 重扫",
-        msg_nored   = "没有红石 IO 端口：仪式没法启动",
+        app = "陨星自动开采",
+        p_state = "状态卡",
+        p_log = "运行日志",
+        p_actions = "操作",
+        lbl_phase = "阶段",
+        lbl_miner = "采矿机",
+        lbl_prog = "进度",
+        lbl_lp = "灵魂网络",
+        lbl_need = "本颗需求",
+        lbl_margin = "余量",
+        lbl_offer = "祭品",
+        lbl_kind = "类型",
+        lbl_cycle = "累计",
+        lbl_last = "上一颗",
+        lbl_mode = "模式",
+        st_idle = "待机",
+        st_landing = "陨星落地中",
+        st_starting = "等采矿机启动",
+        st_mining = "开采中",
+        st_paused = "已暂停",
+        st_error = "出错中断",
+        st_none = "未配置",
+        kind_1 = "无矿石",
+        kind_2 = "混合",
+        kind_3 = "纯矿石",
+        kind_none = "-",
+        mode_1 = "全部祭品",
+        mode_2 = "排除无矿石",
+        mode_3 = "只要纯矿石",
+        btn_pause = "暂停",
+        btn_resume = "继续",
+        btn_summon = "召唤",
+        btn_rescan = "重扫",
+        btn_diag = "诊断",
+        btn_quit = "退出",
+        hint = "空格 暂停 · F 召唤 · R 重扫 · D 诊断 · Q 退出",
+        hint_short = "空格/F/R/D/Q",
+        msg_pause = "已暂停（空格继续）",
+        msg_resume = "已继续",
+        msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R",
+        msg_nored = "没有红石 IO 端口：仪式没法启动",
         msg_notrans = "没有转运器：祭品塞不进去",
-        msg_noitem  = "祭品缓存箱是空的，等待中",
-        msg_noorb   = "宝珠箱里没有宝珠，读不到 LP",
-        msg_black   = "非白名单祭品，丢进垃圾箱",
-        msg_low     = "LP 不足：需要 %s，当前 %s",
-        msg_feed    = "投放祭品 %s，启动仪式",
-        msg_landed  = "陨星已落下，等采矿机启动",
+        msg_noitem = "祭品缓存箱是空的，等待中",
+        msg_noorb = "宝珠箱里没有宝珠，读不到 LP",
+        msg_black = "非白名单祭品，丢进垃圾箱",
+        msg_low = "LP 不足：需要 %s，当前 %s",
+        msg_feed = "投放祭品 %s，启动仪式",
+        msg_landed = "陨星已落下，等采矿机启动",
         msg_started = "采矿机开始工作",
-        msg_done    = "这颗采完了（用时 %s）",
-        msg_retry   = "采矿机没在 %d 秒内启动，重新召唤（第 %d 次）",
-        msg_stall   = "开采超时（%s），检查是否卡住",
-        msg_cycle   = "第 %d 颗陨星",
-        msg_scan    = "重扫设备：%d 台采矿机",
-        msg_diag    = "诊断信息已写入 %s",
-        msg_quit    = "已退出",
-        k_hint      = "空格 暂停 · F 立即召唤 · R 重扫 · D 诊断 · Q 退出",
+        msg_done = "这颗采完了（用时 %s）",
+        msg_retry = "采矿机没在 %d 秒内启动，重新召唤（第 %d 次）",
+        msg_giveup = "多次没启动，已停下：检查落点残块，按 F 重试",
+        msg_stall = "开采超时（%s），检查是否卡住",
+        msg_cycle = "第 %d 颗陨星",
+        msg_scan = "重扫设备：%d 台采矿机",
+        msg_diag = "诊断已写入 %s",
+        msg_quit = "已退出",
+        msg_needcfg = "还没有配置：先跑一次向导",
     },
     en = {
-        app         = "Meteor Auto-Mining",
-        p_status    = "State",
-        p_miner     = "Miner",
-        p_lp        = "Soul network",
-        p_offer     = "Offering",
-        p_log       = "Log",
-        p_ctrl      = "Keys",
-        st_idle     = "idle",
-        st_landing  = "meteor falling",
-        st_start    = "waiting for miner",
-        st_mining   = "mining",
-        st_paused   = "paused",
-        st_error    = "error",
-        st_setup    = "wiring",
-        msg_pause   = "paused (space to resume)",
-        msg_resume  = "resumed",
+        app = "Meteor Auto-Mining",
+        p_state = "Status",
+        p_log = "Log",
+        p_actions = "Actions",
+        lbl_phase = "phase",
+        lbl_miner = "miner",
+        lbl_prog = "progress",
+        lbl_lp = "soul network",
+        lbl_need = "cost",
+        lbl_margin = "left",
+        lbl_offer = "offering",
+        lbl_kind = "kind",
+        lbl_cycle = "total",
+        lbl_last = "last",
+        lbl_mode = "mode",
+        st_idle = "idle",
+        st_landing = "meteor falling",
+        st_starting = "waiting for miner",
+        st_mining = "mining",
+        st_paused = "paused",
+        st_error = "error",
+        st_none = "not configured",
+        kind_1 = "no ore",
+        kind_2 = "mixed",
+        kind_3 = "pure ore",
+        kind_none = "-",
+        mode_1 = "all",
+        mode_2 = "skip no-ore",
+        mode_3 = "pure ore only",
+        btn_pause = "Pause",
+        btn_resume = "Resume",
+        btn_summon = "Summon",
+        btn_rescan = "Rescan",
+        btn_diag = "Diag",
+        btn_quit = "Quit",
+        hint = "space pause - F summon - R rescan - D diag - Q quit",
+        hint_short = "space/F/R/D/Q",
+        msg_pause = "paused (space to resume)",
+        msg_resume = "resumed",
         msg_nominer = "no meteor miner found: attach an adapter, then press R",
-        msg_nored   = "no redstone port: the ritual cannot be started",
+        msg_nored = "no redstone port: the ritual cannot be started",
         msg_notrans = "no transposer: cannot feed offerings",
-        msg_noitem  = "offering cache is empty",
-        msg_noorb   = "no orb in the orb chest, LP unknown",
-        msg_black   = "offering not whitelisted, sending to trash",
-        msg_low     = "not enough LP: need %s, have %s",
-        msg_feed    = "fed %s, starting the ritual",
-        msg_landed  = "meteor landed, waiting for the miner",
+        msg_noitem = "offering cache is empty",
+        msg_noorb = "no orb in the orb chest, LP unknown",
+        msg_black = "offering not whitelisted, sending to trash",
+        msg_low = "not enough LP: need %s, have %s",
+        msg_feed = "fed %s, starting the ritual",
+        msg_landed = "meteor landed, waiting for the miner",
         msg_started = "miner started",
-        msg_done    = "meteor cleared (%s)",
-        msg_retry   = "miner did not start in %ds, re-summoning (#%d)",
-        msg_stall   = "mining timeout (%s)",
-        msg_cycle   = "meteor #%d",
-        msg_scan    = "rescan: %d miner(s)",
-        msg_diag    = "diagnostics written to %s",
-        msg_quit    = "bye",
-        k_hint      = "space pause - F force - R rescan - D diag - Q quit",
+        msg_done = "meteor cleared (%s)",
+        msg_retry = "miner did not start in %ds, re-summoning (#%d)",
+        msg_giveup = "gave up: check leftover blocks, press F to retry",
+        msg_stall = "mining timeout (%s)",
+        msg_cycle = "meteor #%d",
+        msg_scan = "rescan: %d miner(s)",
+        msg_diag = "diagnostics written to %s",
+        msg_quit = "bye",
+        msg_needcfg = "no config yet: run the wizard once",
     },
 }
 
 local function t(key, ...)
-    local pack = DICT.zh[key] or key
+    local lang = (S and S.cfg and S.cfg.lang) or "zh"
+    local pack = DICT[lang] and DICT[lang][key] or DICT.zh[key] or key
     if select("#", ...) > 0 then return string.format(pack, ...) end
     return pack
 end
 
 --=============================================================================
--- 配置
+-- 主题 + 绘制器
+--=============================================================================
+local THEME = {
+    color = {
+        canvas       = 0x0d1117,
+        surface      = 0x111827,
+        surfaceAlt   = 0x17203a,
+        menu         = 0x0b1220,
+        text         = 0xe5e7eb,
+        muted        = 0x94a3b8,
+        accent       = 0x38bdf8,
+        success      = 0x22c55e,
+        warning      = 0xf59e0b,
+        danger       = 0xef4444,
+        disabled     = 0x64748b,
+        border       = 0x1e3a8a,
+        chip         = 0x1e293b,
+        chipActive   = 0x334155,
+        cellSelected = 0x2b3f57,
+        barTrack     = 0x1e293b,
+        barOk        = 0x22c55e,
+        barWarn      = 0xf59e0b,
+        barDanger    = 0xef4444,
+        barMark      = 0xcbd5e1,
+    },
+}
+
+local okGpu, gpu = pcall(function() return component.gpu end)
+if not okGpu or not gpu then
+    print("没有 GPU，无法运行界面")
+    return
+end
+local W, H = gpu.getResolution()
+
+local Painter = {}
+Painter.__index = Painter
+
+function Painter.new(gpu_, theme)
+    return setmetatable({
+        gpu = gpu_, theme = theme, fg = nil, bg = nil,
+        drawn = {}, epoch = {}, w = 0, h = 0,
+    }, Painter)
+end
+
+function Painter:reset()
+    self.drawn, self.epoch, self.panels, self.backdrops = {}, {}, {}, {}
+    self.seq = (self.seq or 0) + 1
+end
+
+function Painter:sync()
+    if self.w ~= W or self.h ~= H then
+        self.w, self.h = W, H
+        self:reset()
+    end
+end
+
+function Painter:color(role, fallback)
+    local colors = self.theme.color
+    local value = colors[role]
+    if type(value) == "number" then return value end
+    return colors[fallback or "text"] or 0xffffff
+end
+
+function Painter:setForeground(role)
+    local color = self:color(role, "text")
+    if color ~= self.fg then self.gpu.setForeground(color) self.fg = color end
+end
+
+function Painter:setBackground(role)
+    local color = self:color(role, "canvas")
+    if color ~= self.bg then self.gpu.setBackground(color) self.bg = color end
+end
+
+function Painter:fill(box, role)
+    if not box then return end
+    local x1 = math.max(1, box.x)
+    local y1 = math.max(1, box.y)
+    local x2 = math.min(W, box.x + box.w - 1)
+    local y2 = math.min(H, box.y + box.h - 1)
+    if x2 < x1 or y2 < y1 then return end
+    self:setBackground(role or "canvas")
+    self.gpu.fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, " ")
+    for y = y1, y2 do self.epoch[y] = (self.epoch[y] or 0) + 1 end
+end
+
+function Painter:measure(text) return unicode.wlen(tostring(text or "")) end
+
+function Painter:truncate(text, width)
+    text = tostring(text or "")
+    if width <= 0 then return "" end
+    if unicode.wlen(text) <= width then return text end
+    local out = ""
+    for index = 1, unicode.len(text) do
+        local char = unicode.sub(text, index, index)
+        if unicode.wlen(out .. char) > width - 1 then break end
+        out = out .. char
+    end
+    return out .. "…"
+end
+
+function Painter:text(x, y, text, foreground, background, width)
+    if y < 1 or y > H or x < 1 or x > W then return end
+    text = tostring(text or "")
+    if width then text = self:truncate(text, width) end
+    if text == "" then return end
+    if x + self:measure(text) - 1 > W then text = self:truncate(text, W - x + 1) end
+    if text == "" then return end
+
+    local fg = self:color(foreground or "text")
+    local bg = self:color(background or "canvas")
+    local epoch = self.epoch[y] or 0
+    local key = y * 8192 + x
+    local prev = self.drawn[key]
+
+    if prev and prev[4] == epoch then
+        if prev[1] == text and prev[2] == fg and prev[3] == bg then return end
+        local oldLen = self:measure(prev[1])
+        local newLen = self:measure(text)
+        if oldLen > newLen then text = text .. string.rep(" ", oldLen - newLen) end
+    end
+    self.drawn[key] = { text, fg, bg, epoch }
+
+    self:setForeground(foreground or "text")
+    self:setBackground(background or "canvas")
+    self.gpu.set(x, y, text)
+end
+
+function Painter:textRight(x, y, width, text, foreground, background)
+    local value = tostring(text or "")
+    if self:measure(value) > width then value = self:truncate(value, width) end
+    local offset = width - self:measure(value)
+    self:text(x + math.max(0, offset), y, value, foreground, background)
+end
+
+--- 底色：只有位置/尺寸/配色变了才重铺（边框/背景这种"装饰"用它，别每帧 fill）
+function Painter:backdrop(box, role)
+    self.backdrops = self.backdrops or {}
+    local signature = table.concat({
+        box.x, box.y, box.w, box.h, tostring(role), tostring(self.seq or 0),
+    }, "|")
+    local key = box.y * 8192 + box.x
+    if self.backdrops[key] == signature then return end
+    self.backdrops[key] = signature
+    self:fill(box, role)
+end
+
+function Painter:panel(box, title)
+    if box.w < 2 or box.h < 2 then return end
+
+    -- 边框和标题只在「位置/尺寸/标题变了」或整屏重画时才铺一次，
+    -- 否则每帧重铺会把整块文字缓存打掉，白白重发一堆像素
+    self.panels = self.panels or {}
+    local signature = table.concat({
+        box.x, box.y, box.w, box.h, tostring(title), tostring(self.seq or 0),
+    }, "|")
+    local key = box.y * 8192 + box.x
+    if self.panels[key] == signature then return end
+    self.panels[key] = signature
+
+    self:fill(box, "surface")
+    self:setForeground("border")
+    self:setBackground("surface")
+    self.gpu.set(box.x, box.y, "┌" .. string.rep("─", box.w - 2) .. "┐")
+    if box.h > 2 then
+        self.gpu.fill(box.x, box.y + 1, 1, box.h - 2, "│")
+        self.gpu.fill(box.x + box.w - 1, box.y + 1, 1, box.h - 2, "│")
+    end
+    self.gpu.set(box.x, box.y + box.h - 1, "└" .. string.rep("─", box.w - 2) .. "┘")
+    if title and box.w > 8 and box.h > 2 then
+        self:text(box.x + 2, box.y, " " .. title .. " ", "accent", "surface", box.w - 4)
+    end
+end
+
+function Painter:barDelta(box, ratio, fillRole, trackRole, prevFilled)
+    ratio = math.max(0, math.min(1, tonumber(ratio) or 0))
+    local filled = math.floor(box.w * ratio)
+    local track = trackRole or "barTrack"
+    local ink = fillRole or "barOk"
+
+    if prevFilled == nil then
+        self:fill(box, track)
+        if filled > 0 then self:fill(rect(box.x, box.y, filled, box.h), ink) end
+    elseif filled > prevFilled then
+        self:fill(rect(box.x + prevFilled, box.y, filled - prevFilled, box.h), ink)
+    elseif filled < prevFilled then
+        self:fill(rect(box.x + filled, box.y, prevFilled - filled, box.h), track)
+    end
+    return filled
+end
+
+function Painter:button(box, text, active, disabled, fgRole, bgRole)
+    local bg = disabled and "chip" or (active and "chipActive" or (bgRole or "chip"))
+    self:fill(box, bg)
+    local fg = disabled and "disabled" or (fgRole or (active and "accent" or "text"))
+    local pad = math.max(0, math.floor((box.w - self:measure(text)) / 2))
+    self:text(box.x + pad, box.y, text, fg, bg, box.w - pad)
+end
+
+local painter = Painter.new(gpu, THEME)
+
+--=============================================================================
+-- 状态
 --=============================================================================
 local DEFAULTS = {
     lang = "zh",
-    -- 红石
     side_ritual = sides.south,
-    side_cleanup = nil,          -- 可选的清理信号（填充机等），没接就 nil
-    -- 转运器
-    side_item_in = sides.up,     -- 祭品缓存箱
-    side_feed = sides.down,      -- 仪式投料口（投掷器/箱子）
-    side_trash = sides.north,    -- 垃圾箱
-    side_orb = nil,              -- 宝珠箱（读 LP）
-    -- 行为
-    mode = 3,                    -- 1=全部 2=排除无矿 3=只要纯矿
-    lp_margin = 1000,            -- LP 余量，避免刚好差一点
-    land_delay = 12,             -- 红石脉冲后等多久算落地（秒）
-    start_timeout = 90,          -- 落地后等采矿机启动的上限（秒）
-    mine_timeout = 3600,         -- 单颗开采上限（秒）
-    ritual_retry = 2,            -- 采矿机没启动时重试几次
-    keep_miner_on = true,        -- 退出时是否让采矿机继续开着
-    poll = 0.5,                  -- 状态机轮询间隔（秒）
+    side_cleanup = nil,
+    side_item_in = sides.up,
+    side_feed = sides.down,
+    side_trash = sides.north,
+    side_orb = nil,
+    mode = 3,
+    lp_margin = 1000,
+    land_delay = 12,
+    start_timeout = 90,
+    mine_timeout = 3600,
+    ritual_retry = 2,
+    keep_miner_on = true,
+    poll = 0.5,
 }
 
-local S = {
+S = {
     cfg = {},
     paused = false,
     phase = "idle",
     phaseAt = 0,
     cycle = 0,
     started = 0,
-    lastDone = nil,
     lastDuration = nil,
     logs = {},
-    logsMax = 200,
+    logsMax = 120,
     miners = {},
     redstone = nil,
     transposer = nil,
     offerings = {},
     lp = nil,
-    offering = nil,        -- 当前选中的祭品 {name,label,type,lp,count}
+    offering = nil,
     retries = 0,
-    minerSeen = false,
     waitingCount = 0,
-    probe = {},
-    lastError = nil,
+    probe = { prog = 0, maxp = 0 },
     dirty = true,
+    running = true,
+    barFilled = nil,
 }
 
-local function say(text)
-    S.logs[#S.logs + 1] = { at = now(), text = tostring(text) }
-    while #S.logs > S.logsMax do table.remove(S.logs, 1) end
-    S.dirty = true
-end
-
+--=============================================================================
+-- 配置 / 祭品表
+--=============================================================================
 local function loadConfig()
     S.cfg = {}
-    for k, v in pairs(DEFAULTS) do S.cfg[k] = v end
-    if not exists(CFG_PATH) then return false end
+    for key, value in pairs(DEFAULTS) do S.cfg[key] = value end
 
-    local ok, data = pcall(function()
-        local f = assert(io.open(CFG_PATH, "r"))
-        local text = f:read("*a")
-        f:close()
-        return serialization.unserialize(text)
-    end)
+    local file = io.open(CFG_PATH, "r")
+    if not file then return false end
+    local text = file:read("*a")
+    file:close()
+
+    local ok, data = pcall(serialization.unserialize, text)
     if ok and type(data) == "table" then
-        for k, v in pairs(data) do S.cfg[k] = v end
+        for key, value in pairs(data) do S.cfg[key] = value end
         return true
     end
     return false
 end
 
 local function saveConfig()
-    local ok = pcall(function()
-        local f = assert(io.open(CFG_PATH, "w"))
-        f:write(serialization.serialize(S.cfg))
-        f:close()
+    pcall(function()
+        local file = assert(io.open(CFG_PATH, "w"))
+        file:write(serialization.serialize(S.cfg))
+        file:close()
     end)
-    return ok
 end
 
---=============================================================================
--- 祭品表
---=============================================================================
 local function loadOfferings()
     local ok, data = pcall(function()
-        -- 同目录的 offerings.lua
         local chunk = assert(loadfile("/home/offerings.lua"))
         return chunk()
     end)
-    if ok and type(data) == "table" then
-        S.offerings = data
-        return true
-    end
-    S.offerings = {}
-    return false
+    S.offerings = (ok and type(data) == "table") and data or {}
 end
 
 local function offeringInfo(stack)
     if type(stack) ~= "table" or not stack.name then return nil end
-    local key = stack.name .. ":" .. tostring(stack.damage or 0)
-    local info = S.offerings[key] or S.offerings[stack.name]
-    return info
+    return S.offerings[stack.name .. ":" .. tostring(stack.damage or 0)] or S.offerings[stack.name]
 end
 
---- 这个祭品在当前模式下能不能用
 local function allowed(info)
     if not info then return false end
     local mode = tonumber(S.cfg.mode) or 3
@@ -268,13 +494,17 @@ local function allowed(info)
     return info.type == 3
 end
 
+local function say(text)
+    S.logs[#S.logs + 1] = { at = now(), text = tostring(text) }
+    while #S.logs > S.logsMax do table.remove(S.logs, 1) end
+    S.dirty = true
+end
+
 --=============================================================================
--- 设备扫描
+-- 设备
 --=============================================================================
 local function scan()
-    S.redstone = nil
-    S.transposer = nil
-    S.miners = {}
+    S.redstone, S.transposer, S.miners = nil, nil, {}
 
     for address, ctype in component.list() do
         if ctype == "redstone" and not S.redstone then
@@ -287,7 +517,7 @@ local function scan()
             if ok and type(name) == "string" then
                 local lower = name:lower()
                 if lower:find("meteorminer", 1, true) or lower:find("meteor_miner", 1, true)
-                    or lower:find("laser", 1, true) and lower:find("miner", 1, true) then
+                    or (lower:find("laser", 1, true) and lower:find("miner", 1, true)) then
                     S.miners[#S.miners + 1] = proxy
                 end
             end
@@ -298,38 +528,26 @@ local function scan()
     return #S.miners
 end
 
---- 给所有采矿机设「允许工作」
 local function setMinersAllowed(state)
-    for _, proxy in ipairs(S.miners) do
-        pcall(proxy.setWorkAllowed, state)
-    end
+    for _, proxy in ipairs(S.miners) do pcall(proxy.setWorkAllowed, state) end
 end
 
 --=============================================================================
--- 采矿机状态探测
+-- 状态探测
 --=============================================================================
---- 等陨星时机器跑的是一个 200 tick 的假配方（源码 METEOR_POLL_INTERVAL_TICKS）
 local POLL_TICKS = 200
 
---- 从传感器文本里抠进度（GT 面板显示的是「秒」）
 local function parseProgressText(lines)
-    local progSec, maxSec, consumption
+    local progSec, maxSec
     for _, line in ipairs(lines or {}) do
         local p, m = tostring(line):match("进度[:：]%s*(%d+)%s*秒%s*/%s*(%d+)%s*秒")
-        if p then progSec = tonumber(p) maxSec = tonumber(m) end
-        local c = tostring(line):match("当前消耗[:：]%s*([%d,%.]+)")
-        if c then consumption = tonumber((c:gsub(",", ""))) end
+        if p then progSec, maxSec = tonumber(p), tonumber(m) end
     end
-    return progSec, maxSec, consumption
+    return progSec, maxSec
 end
 
---- 读一次所有采矿机的状态
---- 返回 { mining=bool, waiting=bool, active=bool, prog=, maxp=, source=, detail= }
 local function probe()
-    local result = {
-        mining = false, waiting = false, active = false,
-        prog = 0, maxp = 0, source = "none", detail = "",
-    }
+    local result = { mining = false, waiting = false, active = false, prog = 0, maxp = 0, detail = "" }
     if #S.miners == 0 then return result end
 
     local waitingEverywhere = true
@@ -344,19 +562,14 @@ local function probe()
             active = (okA and active) and true or false,
             prog = okP and (tonumber(prog) or 0) or 0,
             maxp = okM and (tonumber(maxp) or 0) or 0,
-            source = "oc",
         }
 
-        -- OC 读不到就退回传感器文本
         if entry.maxp == 0 then
             local okS, lines = pcall(proxy.getSensorInformation)
             if okS and type(lines) == "table" then
-                local p, m, c = parseProgressText(lines)
+                local p, m = parseProgressText(lines)
                 if m then
-                    entry.prog = (p or 0) * 20
-                    entry.maxp = m * 20
-                    entry.source = "text"
-                    entry.consumption = c
+                    entry.prog, entry.maxp = (p or 0) * 20, m * 20
                 end
             end
         end
@@ -364,31 +577,21 @@ local function probe()
         if entry.maxp > 0 then sawAnything = true end
 
         local thisWaiting = (entry.maxp == POLL_TICKS)
-        -- 文本兜底：等待时是 10 秒
-        if entry.source == "text" and entry.maxp == POLL_TICKS then thisWaiting = true end
-
-        if entry.active and entry.maxp > 0 and not thisWaiting then
-            result.mining = true
-        end
+        if entry.active and entry.maxp > 0 and not thisWaiting then result.mining = true end
         if entry.active then result.active = true end
         if not thisWaiting then waitingEverywhere = false end
 
-        result.prog = entry.prog
-        result.maxp = entry.maxp
-        result.source = (result.source == "none") and entry.source or result.source
-        result.detail = string.format("%s %d/%d", entry.source, entry.prog, entry.maxp)
+        result.prog, result.maxp = entry.prog, entry.maxp
+        result.detail = string.format("%d/%d", entry.prog, entry.maxp)
     end
 
-    -- 没有任何读数的情形（机器没开 / 结构没成型）也算「没在开采」
     result.waiting = (not result.mining) and (waitingEverywhere or not sawAnything)
-    if not result.active and not sawAnything then
-        result.waiting = true
-    end
+    if not result.active and not sawAnything then result.waiting = true end
     return result
 end
 
 --=============================================================================
--- 祭品 / LP
+-- 祭品 / LP / 仪式
 --=============================================================================
 local function firstSlot(side)
     if not S.transposer then return nil end
@@ -404,10 +607,8 @@ end
 local function readLP()
     local side = S.cfg.side_orb
     if not S.transposer or side == nil then return nil end
-
-    local slot, stack = firstSlot(side)
+    local _, stack = firstSlot(side)
     if not stack then return nil end
-
     local ok, lp = pcall(function() return stack.networkEssence end)
     if ok and type(lp) == "number" then return lp end
     return nil
@@ -422,7 +623,6 @@ local function pickOffering()
 
     local info = offeringInfo(stack)
     if not info or not allowed(info) then
-        -- 白名单外的直接丢垃圾箱，避免卡住流水线
         if S.cfg.side_trash ~= nil then
             pcall(S.transposer.transferItem, side, S.cfg.side_trash, 64, slot)
             say(t("msg_black") .. " " .. tostring(stack.label or stack.name))
@@ -431,44 +631,37 @@ local function pickOffering()
     end
 
     return {
-        slot = slot,
-        name = stack.name,
-        label = stack.label or stack.name,
-        damage = stack.damage or 0,
-        size = stack.size or 1,
-        type = info.type,
-        lp = info.lp,
+        slot = slot, name = stack.name, label = stack.label or stack.name,
+        type = info.type, lp = info.lp,
     }
 end
 
 local function feedOffering(item)
-    local ok, moved = pcall(S.transposer.transferItem,
-        S.cfg.side_item_in, S.cfg.side_feed, 1, item.slot)
+    local ok, moved = pcall(S.transposer.transferItem, S.cfg.side_item_in, S.cfg.side_feed, 1, item.slot)
     return ok and (tonumber(moved) or 0) > 0
 end
 
---=============================================================================
--- 仪式
---=============================================================================
 local function ritualOn()
     if not S.redstone or S.cfg.side_ritual == nil then return false end
-    local ok = pcall(S.redstone.setOutput, S.cfg.side_ritual, 15)
-    return ok
+    return pcall(S.redstone.setOutput, S.cfg.side_ritual, 15)
 end
 
 local function ritualOff()
-    if not S.redstone or S.cfg.side_ritual == nil then return end
-    pcall(S.redstone.setOutput, S.cfg.side_ritual, 0)
+    if S.redstone and S.cfg.side_ritual ~= nil then
+        pcall(S.redstone.setOutput, S.cfg.side_ritual, 0)
+    end
 end
 
 local function cleanupOn()
-    if not S.redstone or S.cfg.side_cleanup == nil then return end
-    pcall(S.redstone.setOutput, S.cfg.side_cleanup, 15)
+    if S.redstone and S.cfg.side_cleanup ~= nil then
+        pcall(S.redstone.setOutput, S.cfg.side_cleanup, 15)
+    end
 end
 
 local function cleanupOff()
-    if not S.redstone or S.cfg.side_cleanup == nil then return end
-    pcall(S.redstone.setOutput, S.cfg.side_cleanup, 0)
+    if S.redstone and S.cfg.side_cleanup ~= nil then
+        pcall(S.redstone.setOutput, S.cfg.side_cleanup, 0)
+    end
 end
 
 --=============================================================================
@@ -477,46 +670,26 @@ end
 local function setPhase(phase)
     S.phase = phase
     S.phaseAt = now()
+    S.dirty = true
 end
 
-local function startCycle(forced)
-    if #S.miners == 0 then
-        say(t("msg_nominer"))
-        setPhase("error")
-        return false
-    end
-    if not S.redstone then
-        say(t("msg_nored"))
-        setPhase("error")
-        return false
-    end
-    if not S.transposer then
-        say(t("msg_notrans"))
-        setPhase("error")
-        return false
-    end
+local function startCycle()
+    if #S.miners == 0 then say(t("msg_nominer")) setPhase("error") return false end
+    if not S.redstone then say(t("msg_nored")) setPhase("error") return false end
+    if not S.transposer then say(t("msg_notrans")) setPhase("error") return false end
 
     local item = pickOffering()
-    if not item then
-        say(t("msg_noitem"))
-        return false
-    end
+    if not item then say(t("msg_noitem")) return false end
 
     local lp = readLP()
     S.lp = lp
-    if lp == nil then
-        say(t("msg_noorb"))
-        return false
-    end
+    if lp == nil then say(t("msg_noorb")) return false end
     if lp < item.lp + (tonumber(S.cfg.lp_margin) or 0) then
         say(string.format(t("msg_low"), fmt(item.lp), fmt(lp)))
         return false
     end
 
-    if not feedOffering(item) then
-        say(t("msg_noitem"))
-        return false
-    end
+    if not feedOffering(item) then say(t("msg_noitem")) return false end
 
     S.offering = item
     ritualOn()
@@ -525,7 +698,6 @@ local function startCycle(forced)
     say(string.format(t("msg_cycle"), S.cycle))
 
     S.started = now()
-    S.minerSeen = false
     S.waitingCount = 0
     setPhase("landing")
     return true
@@ -535,8 +707,7 @@ local function step()
     S.probe = probe()
 
     if S.phase == "landing" then
-        local elapsed = now() - S.phaseAt
-        if elapsed >= (tonumber(S.cfg.land_delay) or 12) then
+        if now() - S.phaseAt >= (tonumber(S.cfg.land_delay) or 12) then
             ritualOff()
             say(t("msg_landed"))
             setPhase("starting")
@@ -547,7 +718,6 @@ local function step()
     if S.phase == "starting" then
         if S.probe.mining then
             say(t("msg_started"))
-            S.minerSeen = true
             S.waitingCount = 0
             S.retries = 0
             setPhase("mining")
@@ -560,7 +730,7 @@ local function step()
                 ritualOff()
                 setPhase("idle")
             else
-                say("多次没启动，先停下：检查落点是否被上一颗的残块堵住，看完按 R 重扫再按 F 重试")
+                say(t("msg_giveup"))
                 S.retries = 0
                 cleanupOn()
                 setPhase("error")
@@ -576,11 +746,9 @@ local function step()
             S.waitingCount = 0
         end
 
-        -- 连续 3 次（约 1.5 秒）都读到「等待」才算采完，避开切周期的抖动
         if S.waitingCount >= 3 then
             local spent = now() - S.started
             S.lastDuration = spent
-            S.lastDone = now()
             S.waitingCount = 0
             cleanupOff()
             say(string.format(t("msg_done"), clock(spent)))
@@ -595,89 +763,256 @@ local function step()
         return
     end
 
-    -- idle：一有空就召唤下一颗
     if S.phase == "idle" and not S.paused then
-        startCycle(false)
+        startCycle()
     end
 end
 
 --=============================================================================
--- 界面
+-- 布局
 --=============================================================================
-local PHASE_TEXT = {
-    idle = "st_idle", landing = "st_landing", starting = "st_start",
-    mining = "st_mining", paused = "st_paused", error = "st_error",
+local LAYOUT = {}
+
+local function relayout()
+    W, H = gpu.getResolution()
+    painter:sync()
+
+    local headerH = 1
+    local bodyY = headerH + 1
+    local bodyH = H - headerH
+
+    local leftW = 38
+    local twoColumn = (W >= 92 and bodyH >= 16)
+
+    if twoColumn then
+        leftW = clamp(math.floor(W * 0.40), 34, 46)
+        local statusH = clamp(13, 10, bodyH - 5)
+        LAYOUT.header = rect(1, 1, W, 1)
+        LAYOUT.status = rect(1, bodyY, leftW, statusH)
+        LAYOUT.actions = rect(1, bodyY + statusH, leftW, bodyH - statusH)
+        LAYOUT.log = rect(leftW + 2, bodyY, W - leftW - 1, bodyH)
+    else
+        local statusH = clamp(bodyH - 8, 8, 13)
+        LAYOUT.header = rect(1, 1, W, 1)
+        LAYOUT.status = rect(1, bodyY, W, statusH)
+        LAYOUT.actions = nil
+        LAYOUT.log = rect(1, bodyY + statusH, W, bodyH - statusH)
+    end
+end
+
+--=============================================================================
+-- 组件
+--=============================================================================
+local PHASE_KEY = {
+    idle = "st_idle", landing = "st_landing", starting = "st_starting",
+    mining = "st_mining", error = "st_error",
 }
 
-local function phaseLabel()
-    if S.paused then return t("st_paused") end
-    return t(PHASE_TEXT[S.phase] or "st_idle")
+local function phaseText()
+    if S.paused then return t("st_paused"), "warning" end
+    local key = PHASE_KEY[S.phase] or "st_idle"
+    local role = (S.phase == "error") and "danger"
+        or (S.phase == "mining") and "success"
+        or (S.phase == "idle") and "muted" or "accent"
+    return t(key), role
+end
+
+local function headerComponent()
+    local box = LAYOUT.header
+    if not box then return nil end
+
+    local function fingerprint()
+        return table.concat({
+            tostring(S.cfg.lang), tostring(box.w), tostring(S.paused),
+            tostring(S.phase), tostring(#S.logs),
+        }, "|")
+    end
+
+    local function draw()
+        painter:backdrop(box, "menu")
+        painter:text(1, 1, " " .. t("app") .. " " .. VERSION, "muted", "menu")
+        local hint = (box.w >= 70) and t("hint") or t("hint_short")
+        painter:textRight(2, 1, box.w - 2, hint .. " ", "muted", "menu")
+    end
+
+    return { key = "header", rect = box, fingerprint = fingerprint, draw = draw }
+end
+
+local function statusComponent()
+    local box = LAYOUT.status
+    if not box or box.w < 20 or box.h < 6 then return nil end
+
+    local function fingerprint()
+        local probeInfo = S.probe or {}
+        return table.concat({
+            tostring(S.cfg.lang), tostring(box.w), tostring(box.h), tostring(S.phase),
+            tostring(S.paused), tostring(probeInfo.prog), tostring(probeInfo.maxp),
+            tostring(#S.miners), tostring(S.lp),
+            tostring(S.offering and S.offering.label or "-"),
+            tostring(S.cycle), tostring(S.lastDuration), tostring(S.cfg.mode),
+        }, "|")
+    end
+
+    local function draw()
+        painter:panel(box, t("p_state"))
+        local x = box.x + 2
+        local width = box.w - 4
+        local y = box.y + 1
+        local labelW = clamp(math.floor(width * 0.34), 8, 12)
+
+        local function row(label, value, role)
+            if y > box.y + box.h - 2 then return end
+            painter:text(x, y, label, "muted", "surface", labelW)
+            painter:text(x + labelW, y, value, role or "text", "surface", width - labelW)
+            y = y + 1
+        end
+
+        local phase, phaseRole = phaseText()
+        row(t("lbl_phase"), phase, phaseRole)
+
+        local probeInfo = S.probe or {}
+        local ratio = (probeInfo.maxp or 0) > 0 and (probeInfo.prog / probeInfo.maxp) or 0
+        row(t("lbl_miner"), string.format("%d 台  %d%%", #S.miners, math.floor(ratio * 100)), "text")
+
+        -- 进度条：用方块字符画，网格里也看得见，颜色再叠一层
+        local barW = math.max(4, width - labelW)
+        local filled = math.floor(barW * clamp(ratio, 0, 1))
+        local barRole = (ratio >= 1) and "barOk" or (ratio > 0 and "barWarn" or "muted")
+        painter:text(x + labelW, y, string.rep("█", filled) .. string.rep("░", barW - filled),
+            barRole, "surface", barW)
+        y = y + 1
+
+        row(t("lbl_lp"), S.lp and compact(S.lp) or "-", "success")
+        row(t("lbl_need"), S.offering and (compact(S.offering.lp) .. " L") or "-", "muted")
+
+        local left = (S.lp and S.offering) and (S.lp - S.offering.lp) or nil
+        row(t("lbl_margin"), left and ((left >= 0 and "+" or "") .. compact(left)) or "-",
+            (left and left >= 0) and "success" or "muted")
+
+        row(t("lbl_offer"), S.offering and S.offering.label or "-", "accent")
+
+        local kindText = "-"
+        if S.offering then kindText = t("kind_" .. tostring(S.offering.type or 0)) end
+        row(t("lbl_kind"), kindText, "text")
+
+        row(t("lbl_cycle"), string.format("%d 颗", S.cycle), "text")
+        row(t("lbl_last"), S.lastDuration and clock(S.lastDuration) or "-", "muted")
+        row(t("lbl_mode"), t("mode_" .. tostring(S.cfg.mode or 3)), "muted")
+    end
+
+    return { key = "status", rect = box, fingerprint = fingerprint, draw = draw }
+end
+
+local buttons = {}
+
+local function actionsComponent()
+    local box = LAYOUT.actions
+    if not box or box.w < 20 or box.h < 4 then return nil end
+
+    local function fingerprint()
+        return table.concat({
+            tostring(S.cfg.lang), tostring(box.w), tostring(box.h),
+            tostring(S.paused), tostring(S.phase),
+        }, "|")
+    end
+
+    local function draw()
+        painter:panel(box, t("p_actions"))
+        buttons = {}
+
+        local x = box.x + 2
+        local y = box.y + 1
+        local width = box.w - 4
+        local half = math.floor((width - 1) / 2)
+
+        local function place(defs)
+            if y > box.y + box.h - 2 then return end
+            local bx = x
+            for _, def in ipairs(defs) do
+                local w = (def.wide and width) or half
+                local slot = rect(bx, y, w, 1)
+                painter:button(slot, def.label, def.active, false, def.role)
+                buttons[#buttons + 1] = { action = def.action, rect = slot }
+                bx = bx + w + 1
+            end
+            y = y + 2
+        end
+
+        place({
+            { label = S.paused and t("btn_resume") or t("btn_pause"), action = "pause", active = S.paused },
+            { label = t("btn_summon"), action = "summon" },
+        })
+        place({
+            { label = t("btn_rescan"), action = "rescan" },
+            { label = t("btn_diag"), action = "diag" },
+        })
+        place({ { label = t("btn_quit"), action = "quit", wide = true, role = "danger" } })
+    end
+
+    return { key = "actions", rect = box, fingerprint = fingerprint, draw = draw }
+end
+
+local function logComponent()
+    local box = LAYOUT.log
+    if not box or box.w < 16 or box.h < 3 then return nil end
+
+    local function fingerprint()
+        local last = S.logs[#S.logs]
+        local first = S.logs[math.max(1, #S.logs - box.h + 2)]
+        return table.concat({
+            tostring(S.cfg.lang), tostring(box.w), tostring(box.h), tostring(#S.logs),
+            last and last.text or "", first and first.text or "",
+        }, "|")
+    end
+
+    local function draw()
+        painter:panel(box, t("p_log"))
+        local x = box.x + 2
+        local width = box.w - 4
+        local rows = box.h - 2
+        local from = math.max(1, #S.logs - rows + 1)
+        local y = box.y + 1
+
+        for index = from, #S.logs do
+            if y > box.y + box.h - 2 then break end
+            local entry = S.logs[index]
+            local stamp = os.date("%H:%M", math.floor(entry.at or 0) % 86400)
+            painter:text(x, y, stamp, "muted", "surface")
+            painter:text(x + 6, y, entry.text, "text", "surface", width - 6)
+            y = y + 1
+        end
+    end
+
+    return { key = "log", rect = box, fingerprint = fingerprint, draw = draw }
+end
+
+local components = {}
+
+local function buildComponents()
+    components = {}
+    for _, factory in ipairs({ headerComponent, statusComponent, actionsComponent, logComponent }) do
+        local component_ = factory()
+        if component_ then components[#components + 1] = component_ end
+    end
+end
+
+local function forceRedraw()
+    painter:reset()
+    painter:fill(rect(1, 1, W, H), "canvas")
+    for _, component_ in ipairs(components) do component_.last = nil end
+    S.barFilled = nil
 end
 
 local function render()
-    term.clear()
-    local w, h = term.getSize()
-
-    local title = string.format(" %s %s ", t("app"), VERSION)
-    term.setCursor(1, 1)
-    term.write(title .. string.rep("─", math.max(0, w - #title)))
-
-    -- 状态区
-    local line = 2
-    local function row(label, value)
-        term.setCursor(1, line)
-        term.write(string.format("%-12s", label) .. tostring(value):sub(1, w - 13))
-        line = line + 1
+    painter:sync()
+    for _, component_ in ipairs(components) do
+        local ok, signature = pcall(component_.fingerprint)
+        if not ok then signature = tostring(signature) end
+        if component_.last ~= signature then
+            component_.last = signature
+            pcall(component_.draw)
+        end
     end
-
-    row(t("p_status"), phaseLabel())
-
-    local p = S.probe or {}
-    local minerText = string.format("%d 台", #S.miners)
-    if p.detail and p.detail ~= "" then minerText = minerText .. "  " .. p.detail end
-    if p.maxp and p.maxp > 0 then
-        minerText = minerText .. string.format("  %d%%", math.floor((p.prog / p.maxp) * 100))
-    end
-    row(t("p_miner"), minerText)
-
-    local lpText = S.lp and fmt(S.lp) or "-"
-    if S.offering then
-        lpText = lpText .. string.format("   需求 %s (%s)", fmt(S.offering.lp), S.offering.label)
-    end
-    row(t("p_lp"), lpText)
-
-    if S.offering then
-        local kinds = { "?", "无矿石", "混合", "纯矿石" }
-        row(t("p_offer"), string.format("%s · %s", S.offering.label, kinds[S.offering.type] or "?"))
-    else
-        row(t("p_offer"), "-")
-    end
-
-    if S.lastDuration then
-        row("上一颗", string.format("%s  ·  累计 %d 颗", clock(S.lastDuration), S.cycle))
-    end
-
-    -- 日志区
-    line = line + 1
-    term.setCursor(1, line)
-    term.write(string.rep("─", w))
-    line = line + 1
-    term.setCursor(1, line)
-    term.write(" " .. t("p_log"))
-
-    local rows = h - line - 1
-    line = line + 1
-    local from = math.max(1, #S.logs - rows + 1)
-    for index = from, #S.logs do
-        if line > h - 1 then break end
-        local entry = S.logs[index]
-        term.setCursor(1, line)
-        term.write(string.format("[%s] %s", os.date("%H:%M:%S", math.floor(entry.at) % 86400), entry.text):sub(1, w))
-        line = line + 1
-    end
-
-    term.setCursor(1, h)
-    term.write(t("k_hint"):sub(1, w))
 end
 
 --=============================================================================
@@ -687,13 +1022,11 @@ local function dumpDiag()
     local lines = {
         "MeteorMiner " .. VERSION,
         os.date("%Y-%m-%d %H:%M:%S"),
-        "phase = " .. tostring(S.phase) .. "  paused=" .. tostring(S.paused),
-        "miners = " .. #S.miners,
-        "redstone = " .. tostring(S.redstone ~= nil),
-        "transposer = " .. tostring(S.transposer ~= nil),
-        "lp = " .. tostring(S.lp),
+        "phase=" .. tostring(S.phase) .. " paused=" .. tostring(S.paused),
+        "miners=" .. #S.miners .. " redstone=" .. tostring(S.redstone ~= nil)
+            .. " transposer=" .. tostring(S.transposer ~= nil),
+        "lp=" .. tostring(S.lp),
     }
-
     for index, proxy in ipairs(S.miners) do
         local okName, name = pcall(proxy.getName)
         local okA, active = pcall(proxy.isMachineActive)
@@ -701,132 +1034,111 @@ local function dumpDiag()
         local okM, maxp = pcall(proxy.getWorkMaxProgress)
         lines[#lines + 1] = string.format("[%d] %s active=%s prog=%s max=%s",
             index, tostring(okName and name or "?"), tostring(active), tostring(prog), tostring(maxp))
-
-        local okS, info = pcall(proxy.getSensorInformation)
-        if okS and type(info) == "table" then
-            for _, text in ipairs(info) do
-                lines[#lines + 1] = "    " .. tostring(text):gsub("§.", "")
-            end
-        end
     end
-
     pcall(function()
-        local f = assert(io.open(DIAG_PATH, "w"))
-        f:write(table.concat(lines, "\n"))
-        f:close()
+        local file = assert(io.open(DIAG_PATH, "w"))
+        file:write(table.concat(lines, "\n"))
+        file:close()
     end)
-
     say(string.format(t("msg_diag"), DIAG_PATH))
 end
 
 --=============================================================================
--- 配置向导
+-- 输入
 --=============================================================================
-local SIDE_KEYS = { n = sides.north, s = sides.south, e = sides.east, w = sides.west, u = sides.up, d = sides.down }
-
-local function askSide(prompt, default)
-    while true do
-        term.write(string.format("%s [n/s/e/w/u/d，默认 %s]: ", prompt, default or "-"))
-        local raw = term.read()
-        -- 非交互环境（或输入被关掉）直接用默认值，别卡死
-        if raw == nil then return default and SIDE_KEYS[default] or nil end
-
-        local input = tostring(raw):lower():gsub("%s", "")
-        if input == "" then
-            return default and SIDE_KEYS[default] or nil
-        elseif SIDE_KEYS[input] then
-            return SIDE_KEYS[input]
-        elseif input == "-" then
-            return nil
-        else
-            term.write("方向无效，重来\n")
-        end
+local function doAction(action)
+    if action == "pause" then
+        S.paused = not S.paused
+        say(S.paused and t("msg_pause") or t("msg_resume"))
+    elseif action == "summon" then
+        if S.phase == "idle" then startCycle() end
+    elseif action == "rescan" then
+        say(string.format(t("msg_scan"), scan()))
+    elseif action == "diag" then
+        dumpDiag()
+    elseif action == "quit" then
+        S.running = false
     end
+    S.dirty = true
 end
 
-local function wizard()
-    term.clear()
-    term.setCursor(1, 1)
-    term.write("第一次运行，先配线（方向简写 n/s/e/w/u/d，填 - 表示不接）\n\n")
-    S.cfg.side_ritual = askSide("红石：控制仪式启动的方向", "s")
-    S.cfg.side_item_in = askSide("转运器：祭品缓存箱方向", "u")
-    S.cfg.side_feed = askSide("转运器：仪式投料口方向", "d")
-    S.cfg.side_trash = askSide("转运器：垃圾箱方向", "n")
-    S.cfg.side_orb = askSide("转运器：宝珠箱方向（读 LP）", "-")
-    S.cfg.side_cleanup = askSide("红石：清理信号方向（可选）", "-")
-
-    term.write("\n模式：1=全部祭品 2=排除无矿石 3=只要纯矿石 [默认 3]: ")
-    local mode = tonumber(term.read() or "")
-    S.cfg.mode = (mode == 1 or mode == 2 or mode == 3) and mode or 3
-
-    saveConfig()
-    term.write("\n已保存到 " .. CFG_PATH .. "\n按任意键继续…")
-    os.sleep(1)
+local function onEvent(name, address, arg1, arg2, arg3)
+    if name == "key_down" then
+        local code, char = arg1, arg2
+        if code == 32 or char == " " then doAction("pause")
+        elseif char == "f" or char == "F" then doAction("summon")
+        elseif char == "r" or char == "R" then doAction("rescan")
+        elseif char == "d" or char == "D" then doAction("diag")
+        elseif char == "q" or char == "Q" then doAction("quit")
+        end
+    elseif name == "touch" then
+        local x, y = arg1, arg2
+        for _, button in ipairs(buttons) do
+            local box = button.rect
+            if x >= box.x and x < box.x + box.w and y == box.y then
+                doAction(button.action)
+                return
+            end
+        end
+    elseif name == "screen_resized" then
+        relayout()
+        buildComponents()
+        forceRedraw()
+    end
 end
 
 --=============================================================================
 -- 主循环
 --=============================================================================
-local function onKey(_, _, code, name)
-    if code == 32 then                      -- 空格
-        S.paused = not S.paused
-        say(S.paused and t("msg_pause") or t("msg_resume"))
-    elseif name == "f" then
-        if S.phase == "idle" then startCycle(true) end
-    elseif name == "r" then
-        local count = scan()
-        say(string.format(t("msg_scan"), count))
-    elseif name == "d" then
-        dumpDiag()
-    elseif name == "q" then
-        S.running = false
-    end
-end
-
 local function cleanup()
     ritualOff()
     cleanupOff()
     if not S.cfg.keep_miner_on then setMinersAllowed(false) end
+    pcall(function() painter:fill(rect(1, 1, W, H), "canvas") end)
+end
+
+local function wizard()
+    -- 极简向导：直接写默认值，方向留给人改 cfg
+    saveConfig()
+    say(t("msg_needcfg"))
 end
 
 local function main()
-    if MM_DEBUG then print("dbg: start") end
     local hadConfig = loadConfig()
-    if MM_DEBUG then print("dbg: config", tostring(hadConfig)) end
-    local okOff = loadOfferings()
-    if MM_DEBUG then
-        local count = 0
-        for _ in pairs(S.offerings) do count = count + 1 end
-        print("dbg: offerings", tostring(okOff), count)
-    end
+    loadOfferings()
     scan()
-    if MM_DEBUG then print("dbg: scan", #S.miners) end
+
+    relayout()
+    buildComponents()
+    forceRedraw()
 
     if not hadConfig then wizard() end
-    if MM_DEBUG then print("dbg: after wizard") end
-
     setMinersAllowed(true)
 
     if #S.miners == 0 then say(t("msg_nominer")) end
     if not S.redstone then say(t("msg_nored")) end
     if not S.transposer then say(t("msg_notrans")) end
 
-    S.running = true
-    local nextTick = 0
+    local nextState = 0
     local nextDraw = 0
 
     while S.running do
-        local name, address, arg1, arg2 = event.pull(0.2)
-        if name == "key_down" then
-            onKey(name, address, arg1, arg2)
-        elseif name == "interrupted" then
-            S.running = false
-        elseif name == "component_added" or name == "component_removed" then
-            S.dirty = true
+        local timeout = math.max(0.05, math.min(nextState, nextDraw) - now())
+        local eventName, address, arg1, arg2, arg3 = event.pull(math.min(timeout, 0.5))
+
+        if eventName then
+            if eventName == "interrupted" then
+                S.running = false
+            else
+                onEvent(eventName, address, arg1, arg2, arg3)
+            end
+            -- 输入后立刻画，别等下一个周期
+            render()
+            nextDraw = now() + 0.25
         end
 
         local stamp = now()
-        if stamp >= nextTick then
+        if stamp >= nextState then
             if not S.paused and S.phase ~= "error" then
                 local ok, err = pcall(step)
                 if not ok then
@@ -834,7 +1146,8 @@ local function main()
                     setPhase("error")
                 end
             end
-            nextTick = stamp + (tonumber(S.cfg.poll) or 0.5)
+            nextState = stamp + (tonumber(S.cfg.poll) or 0.5)
+            S.dirty = true
         end
 
         if stamp >= nextDraw then
@@ -844,8 +1157,6 @@ local function main()
     end
 
     cleanup()
-    term.clear()
-    term.setCursor(1, 1)
     print(t("msg_quit"))
 end
 
