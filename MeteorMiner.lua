@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.11.1-gui"
+local VERSION = "v0.11.2-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
@@ -390,7 +390,13 @@ end
 function Painter:text(x, y, text, foreground, background, width)
     if y < 1 or y > H or x < 1 or x > W then return end
     text = tostring(text or "")
-    if width then text = self:truncate(text, width) end
+    if width then
+        text = self:truncate(text, width)
+        -- 补空格到整列：新内容比旧内容短时，必须把尾巴擦掉，
+        -- 否则上一帧的字会留在后面（例如「未启动」→「待机」会显示成「待机动」）
+        local pad = width - self:measure(text)
+        if pad > 0 then text = text .. string.rep(" ", pad) end
+    end
     if text == "" then return end
     if x + self:measure(text) - 1 > W then text = self:truncate(text, W - x + 1) end
     if text == "" then return end
@@ -418,7 +424,8 @@ function Painter:textRight(x, y, width, text, foreground, background)
     local value = tostring(text or "")
     if self:measure(value) > width then value = self:truncate(value, width) end
     local offset = width - self:measure(value)
-    self:text(x + math.max(0, offset), y, value, foreground, background)
+    -- 带 width 画：左边补空格对齐，右边补空格擦掉上一次的尾巴
+    self:text(x, y, string.rep(" ", math.max(0, offset)) .. value, foreground, background, width)
 end
 
 --- 底色：只有位置/尺寸/配色变了才重铺（边框/背景这种"装饰"用它，别每帧 fill）
@@ -456,7 +463,8 @@ function Painter:panel(box, title)
     end
     self.gpu.set(box.x, box.y + box.h - 1, "└" .. string.rep("─", box.w - 2) .. "┘")
     if title and box.w > 8 and box.h > 2 then
-        self:text(box.x + 2, box.y, " " .. title .. " ", "accent", "surface", box.w - 4)
+        -- 不要传 width：补空格会把右边那串边框横线擦掉
+        self:text(box.x + 2, box.y, " " .. title .. " ", "accent", "surface")
     end
 end
 
@@ -1395,7 +1403,10 @@ local function headerComponent()
         else
             hint = (box.w >= 78) and t("hint") or t("hint_short")
         end
-        painter:textRight(2, 1, box.w - 2, hint .. " ", "muted", "menu")
+        -- 顶栏提示自己算起点右对齐（不要用 textRight 铺满整行，会把左边的标题擦掉）
+        local hintW = painter:measure(hint)
+        local hintX = math.max(1, box.w - hintW)
+        painter:text(hintX, 1, hint, "muted", "menu", box.w - hintX + 1)
     end
 
     return { key = "header", rect = box, fingerprint = fingerprint, draw = draw }
