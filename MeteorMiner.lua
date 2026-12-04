@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.13-gui"
+local VERSION = "v0.13.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -1480,12 +1480,24 @@ local function statusComponent()
         row(t("lbl_lp"), S.lp and compact(S.lp) or "-", "success")
         row(t("lbl_need"), item and (compact(item.lp) .. " L") or "-", "muted")
 
-        -- 余量 = 灵魂网络 −（祭品需求 + LP 余量）：正数代表够召唤下一颗
+        -- 余量 = 灵魂网络 −（祭品需求 + LP 余量）：付完这颗之后还剩多少，
+        -- 顺便折算成「够几颗」，比一个孤零零的大数字直观
         local left
         if S.lp and item then
             left = S.lp - lpNeeded(item)
         end
-        row(t("lbl_margin"), left and ((left >= 0 and "+" or "") .. compact(left)) or "-",
+        local marginText
+        if left then
+            marginText = compact(left)
+            if left >= 0 and (item.lp or 0) > 0 then
+                local count = math.floor(S.lp / item.lp)
+                if count > 9999 then count = "9999+" end
+                marginText = string.format("%s · 够%s颗", marginText, tostring(count))
+            end
+        else
+            marginText = "-"
+        end
+        row(t("lbl_margin"), marginText,
             (left and left >= 0) and "success" or (left and "danger" or "muted"))
 
         -- LP 不够时把「攒到多少了」画出来，能看出还差多少
