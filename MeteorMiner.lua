@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.11.3-gui"
+local VERSION = "v0.12-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
@@ -826,7 +826,10 @@ local function pickOffering()
     if not S.transposer or side == nil then return nil end
 
     local slot, stack = firstSlot(side)
-    if not stack then return nil end
+    if not stack then
+        S.nextOffering = nil
+        return nil
+    end
 
     -- 祭品表没加载成功时，绝不能把东西当"非白名单"丢掉：那样会一箱一箱全扔了
     if S.offeringBroken then
@@ -845,10 +848,12 @@ local function pickOffering()
         return nil
     end
 
-    return {
+    local item = {
         slot = slot, name = stack.name, label = stack.label or stack.name,
         type = info.type, lp = info.lp,
     }
+    S.nextOffering = item          -- 还没投出去的那颗：界面用它算「本颗需求 / 余量」
+    return item
 end
 
 --- 把祭品塞进「投料口」那一面的容器
@@ -1047,6 +1052,9 @@ local function step()
             S.waitingCount = 0
             clearRunning()      -- 这一颗正常收尾，去掉异常停机标记
             say(string.format(t("msg_done"), clock(spent)))
+            -- 采完立刻重读一次 LP：仪式刚扣过，界面上的「灵魂网络 / 余量」要跟着更新
+            S.lp = readLP()
+            S.lpAt = now()
             setPhase("idle")
             return
         end
@@ -1418,11 +1426,12 @@ local function statusComponent()
 
     local function fingerprint()
         local probeInfo = S.probe or {}
+        local item = S.offering or S.nextOffering
         return table.concat({
             tostring(S.cfg.lang), tostring(box.w), tostring(box.h), tostring(S.phase),
             tostring(S.enabled), tostring(probeInfo.prog), tostring(probeInfo.maxp),
             tostring(#S.miners), tostring(S.lp),
-            tostring(S.offering and S.offering.label or "-"),
+            tostring(item and item.label or "-"),
             tostring(S.cycle), tostring(S.lastDuration),
             tostring(S.cfg.probe_interval), tostring(S.cfg.lp_interval),
         }, "|")
@@ -1466,16 +1475,23 @@ local function statusComponent()
         end
         y = y + 1
 
-        row(t("lbl_lp"), S.lp and compact(S.lp) or "-", "success")
-        row(t("lbl_need"), S.offering and (compact(S.offering.lp) .. " L") or "-", "muted")
+        -- 「当前这颗 / 下一颗」：开采中就是正在投的那颗，待机就是缓存箱里排队的下一颗
+        local item = S.offering or S.nextOffering
 
-        local left = (S.lp and S.offering) and (S.lp - S.offering.lp) or nil
+        row(t("lbl_lp"), S.lp and compact(S.lp) or "-", "success")
+        row(t("lbl_need"), item and (compact(item.lp) .. " L") or "-", "muted")
+
+        -- 余量 = 灵魂网络 −（祭品需求 + LP 余量）：正数代表够召唤下一颗
+        local left
+        if S.lp and item then
+            left = S.lp - lpNeeded(item)
+        end
         row(t("lbl_margin"), left and ((left >= 0 and "+" or "") .. compact(left)) or "-",
-            (left and left >= 0) and "success" or "muted")
+            (left and left >= 0) and "success" or (left and "danger" or "muted"))
 
         -- LP 不够时把「攒到多少了」画出来，能看出还差多少
-        if S.lpShort and S.lp and S.offering then
-            local need = lpNeeded(S.offering)
+        if S.lpShort and S.lp and item then
+            local need = lpNeeded(item)
             local ratio = need > 0 and (S.lp / need) or 0
             local barW = math.max(4, width - labelW)
             local filled = math.floor(barW * clamp(ratio, 0, 1))
@@ -1486,10 +1502,10 @@ local function statusComponent()
             y = y + 1
         end
 
-        row(t("lbl_offer"), S.offering and S.offering.label or "-", "accent")
+        row(t("lbl_offer"), item and item.label or "-", "accent")
 
         local kindText = "-"
-        if S.offering then kindText = t("kind_" .. tostring(S.offering.type or 0)) end
+        if item then kindText = t("kind_" .. tostring(item.type or 0)) end
         row(t("lbl_kind"), kindText, "text")
 
         row(t("lbl_cycle"), string.format("%d 颗", S.cycle), "text")
@@ -1875,6 +1891,14 @@ local function main()
 
     -- 不自动开始：等玩家按空格 / 点「启动」
     say(t("msg_run_idle"))
+
+    -- 打开程序就扫一次：灵魂网络 + 缓存箱里排队的下一颗（界面立刻有数字，不用等启动）
+    S.lp = readLP()
+    S.lpAt = now()
+    if S.lp == nil then
+        say(t("msg_noorb"))
+    end
+    S.nextOffering = pickOffering()
 
     -- 上次没正常收尾（断电/崩溃/中途退出）：停机等玩家确认，绝不自动继续召唤
     local leftover = loadRunning()
