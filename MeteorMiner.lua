@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.11-gui"
+local VERSION = "v0.11.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
@@ -507,6 +507,7 @@ local DEFAULTS = {
     poll = 1.0,                  -- 状态机节拍（秒）
     probe_interval = 2.0,        -- 待机时采矿机状态读取间隔（秒）
     progress_interval = 5.0,     -- 开采中进度读取间隔（秒），调大能减轻 MC 主线程负担
+    pick_interval = 2.0,         -- 待机时检查祭品箱的间隔（秒），越大越省
     lp_interval = 3.0,           -- LP 读取间隔（秒）
     ui_interval = 0.5,           -- 界面重绘间隔（秒）
 }
@@ -640,6 +641,8 @@ end
 --=============================================================================
 local function scan()
     S.redstone, S.transposer, S.miners = nil, nil, {}
+    S.invSize = {}          -- 重扫后库存大小缓存作废
+    S.orbScannedAt = nil
 
     for address, ctype in component.list() do
         if ctype == "redstone" and not S.redstone then
@@ -734,10 +737,23 @@ end
 --=============================================================================
 -- 祭品 / LP / 仪式
 --=============================================================================
+--- 库存大小缓存：每次 pickOffering 都问一遍 getInventorySize 白花调用
+local function invSize(side)
+    S.invSize = S.invSize or {}
+    local cached = S.invSize[side]
+    if cached then return cached end
+    local ok, size = pcall(S.transposer.getInventorySize, side)
+    if ok and size then
+        S.invSize[side] = size
+        return size
+    end
+    return nil
+end
+
 local function firstSlot(side)
     if not S.transposer then return nil end
-    local ok, size = pcall(S.transposer.getInventorySize, side)
-    if not ok or not size then return nil end
+    local size = invSize(side)
+    if not size then return nil end
     for slot = 1, size do
         local okStack, stack = pcall(S.transposer.getStackInSlot, side, slot)
         if okStack and stack then return slot, stack end
@@ -860,7 +876,7 @@ local function setPhase(phase)
     S.phase = phase
     S.phaseAt = now()
     -- 回到待机时，下一次立刻重新读 LP（别拿上一轮缓存的）
-    if phase == "idle" then S.lpAt = nil end
+    if phase == "idle" then S.lpAt = nil S.pickAt = nil end
     -- 进新阶段立刻重读一次机器状态，别拿上一阶段的旧数据画界面
     S.probeAt = nil
     S.dirty = true
@@ -1037,6 +1053,11 @@ local function step()
     -- 待机 / 等 LP：定期重新评估（LP 一够就立刻开工）
     if not S.enabled then return end
 
+    -- 空箱子检查是最费组件调用的一项（整箱扫一遍），待机时按 pick_interval 查就够
+    local pickGap = tonumber(S.cfg.pick_interval) or 2.0
+    if S.pickAt and stamp - S.pickAt < pickGap then return end
+    S.pickAt = stamp
+
     local item = pickOffering()
     if not item then
         if S.phase ~= "idle" then setPhase("idle") end
@@ -1138,6 +1159,7 @@ local FIELDS = {
     { key = "ritual_retry",     label = { "启动重试次数", "retry count" }, kind = "num", step = 1, min = 0, max = 10 },
     { key = "probe_interval",   label = { "扫描间隔 (秒)", "probe interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
     { key = "progress_interval", label = { "开采读数 (秒)", "mining read (s)" }, kind = "num", step = 1, min = 1, max = 30 },
+    { key = "pick_interval",   label = { "查箱间隔 (秒)", "chest check (s)" }, kind = "num", step = 1, min = 1, max = 30 },
     { key = "lp_interval",      label = { "LP 读取间隔 (秒)", "LP interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
     { key = "keep_miner_on",    label = { "退出时保留采矿机", "keep miner on quit" }, kind = "bool" },
     { key = "lang",             label = { "界面语言", "language" }, kind = "lang" },
@@ -1850,18 +1872,36 @@ local function main()
     local nextState = 0
     local nextDraw = 0
 
+    -- 画一帧；出错只记日志，绝不让异常把主循环掀掉
+    -- （以前退出时那一帧如果报错，程序会直接崩在这一帧上，屏幕就停在深色界面）
+    local function safeRender()
+        local ok, err = pcall(render)
+        if not ok then
+            pcall(function() say("界面出错: " .. tostring(err)) end)
+        end
+    end
+
     while S.running do
-        local timeout = math.max(0.05, math.min(nextState, nextDraw) - now())
-        local eventName, address, arg1, arg2, arg3 = event.pull(math.min(timeout, 0.5))
+        -- 等待时长必须是有限正数：算出来是 NaN 的话 event.pull 会一直挂着，
+        -- 表现就是「点退出没反应」
+        local wait = math.min(nextState, nextDraw) - now()
+        if wait ~= wait or wait < 0.05 then wait = 0.05 end
+        if wait > 0.5 then wait = 0.5 end
+
+        local eventName, address, arg1, arg2, arg3 = event.pull(wait)
 
         if eventName then
             if eventName == "interrupted" then
                 S.running = false
             else
-                onEvent(eventName, address, arg1, arg2, arg3)
+                local ok, err = pcall(onEvent, eventName, address, arg1, arg2, arg3)
+                if not ok then
+                    pcall(function() say("输入处理出错: " .. tostring(err)) end)
+                end
             end
-            -- 输入后立刻画，别等下一个周期
-            render()
+            -- 退出就不要再多画一帧了，直接跳出
+            if not S.running then break end
+            safeRender()
             nextDraw = now() + 0.25
         end
 
@@ -1879,7 +1919,7 @@ local function main()
         end
 
         if stamp >= nextDraw then
-            render()
+            safeRender()
             nextDraw = stamp + 0.5
         end
     end
