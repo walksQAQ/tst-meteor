@@ -21,7 +21,50 @@
 
 ---
 
-## v0.4.2 · 2026-12-04 · ⏳ 待推送
+## v0.5 · 2026-12-04 · ⏳ 待推送
+
+**一句话**：安装器改成**多通道自动降级**——直连超时就自己换 jsDelivr / ghproxy / gitmirror / 旧镜像，不用再手动加 `--mirror`。
+
+**背景**：玩家截图里四条地址全是 `Connection timed out`。查下来仓库本身没问题（`MeteorMiner.lua` 55KB 已经在 `master` 上了），纯粹是游戏端连不上 `raw.githubusercontent.com`。
+
+**改了什么**
+- 五条下载通道按顺序试：
+  1. 直连 `raw.githubusercontent.com`
+  2. `cdn.jsdelivr.net/gh/USER/REPO@BRANCH/FILE`
+  3. `ghproxy.net/https://raw.githubusercontent.com/...`
+  4. `raw.gitmirror.com/USER/REPO/BRANCH/FILE`
+  5. 旧镜像 `github.xutongxin.me/...`
+- **超时即换通道**：某个通道连着报 network 错误（timeout / connect / resolve），就不再拿它去试别的仓库组合，直接跳到下一条通道
+- **记住可用路径**：第一个文件成功后就锁定「通道 + 仓库 + 分支」，第二个文件直接复用（省得再试一轮）
+- `--mirror` 的语义改成「从镜像开始试」，不加也会自动降级
+- 失败时的提示改成能直接照做：区分「仓库没 push」和「网络出不去」
+- README 补充：连安装器都下不来时，用 jsDelivr 或 ghproxy 的一次性 bootstrap 命令
+
+**验证**
+- 新增安装器测试桩（模拟「直连超时 + jsDelivr 可用」）：
+  - 第 1 次请求直连 → 超时 → 打印「直连 连不上，换下一个通道」
+  - 第 2 次请求 jsDelivr → 成功，两个文件都从 jsDelivr 下（共 3 次请求）
+  - 写入 `/home/MeteorMiner.lua`、`/home/offerings.lua`，字节数校验通过
+- 实测（本地 web_fetch）：`cdn.jsdelivr.net/gh/walksQAQ/tst-meteor@master/installer.lua` 与 `ghproxy.net/...` 都能取到文件
+
+**建议提交信息**
+```text
+feat: 安装器多通道自动降级，连不上 GitHub 自动走镜像 (v0.5)
+
+- 五条通道按序尝试，超时即换
+- 成功后锁定通道+仓库+分支复用
+- README 补 bootstrap 命令
+```
+
+**给玩家的两条命令**（安装器自己下不来时用其中任意一条）：
+```lua
+wget https://cdn.jsdelivr.net/gh/walksQAQ/tst-meteor@master/installer.lua /home/installer.lua
+wget https://ghproxy.net/https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua /home/installer.lua
+```
+
+---
+
+## v0.4.2 · 2026-12-04 · 🚧 本地提交 5c63918（未推送）
 
 **一句话**：修按键——OC 的 `key_down` 是 `(address, char, code)`，我一直按 `(code, char)` 读，导致 `S`（以及所有字母键）根本进不来，设置页打不开、打字也无效。
 

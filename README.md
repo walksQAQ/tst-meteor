@@ -92,26 +92,33 @@ n = north   s = south   e = east   w = west   u = up   d = down   - = 不接（n
 
 ## 三、安装与运行
 
-先确认仓库已经推上去了（空仓库会 404，安装器会直接告诉你）：
-
-```
-git push -u origin master
-```
-
-然后在 OC 电脑里：
+在 OC 电脑里（需要因特网卡）：
 
 ```lua
 wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua /home/installer.lua
 /home/installer.lua
 ```
 
-装完运行 `MeteorMiner`。国内网络加 `--mirror`：
+装完运行 `MeteorMiner`。
 
-```
-/home/installer.lua --mirror
+### 连不上 GitHub 怎么办
+
+直连 `raw.githubusercontent.com` 在国内经常超时。**安装器自己会换通道**：直连 → jsDelivr → ghproxy → gitmirror → 旧镜像，哪条通了用哪条（会打印用的是哪条）。
+
+但如果连安装器本身都下不下来，先用下面任意一条命令把它抓下来（只此一次，之后安装器自己会处理）：
+
+```lua
+-- jsDelivr（CDN，一般能通）
+wget https://cdn.jsdelivr.net/gh/walksQAQ/tst-meteor@master/installer.lua /home/installer.lua
+
+-- 或者 ghproxy 代理
+wget https://ghproxy.net/https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua /home/installer.lua
 ```
 
-需要两个文件：`MeteorMiner.lua`（主程序）、`offerings.lua`（祭品表）。
+然后再 `/home/installer.lua`。
+
+> jsDelivr 有缓存（几小时），刚推的版本可能还是旧的；遇到这情况用 ghproxy 那条，或者等一会儿。
+
 仓库名（`tst-meteor` / `gtnh-tst-meteor`）和分支（`master` / `main`）安装器会自己挨个试，改名不影响。
 
 ---
