@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.15-gui"
+local VERSION = "v0.16-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -133,10 +133,11 @@ local DICT = {
         btn_start = "启动",
         btn_stop = "停止",
         btn_rescan = "重扫",
+        btn_force = "强制",
         btn_quit = "退出",
         btn_settings = "设置",
-        hint = "空格 启动/停止 · R 重扫 · S 设置 · Q 退出",
-        hint_short = "空格/R/S/Q",
+        hint = "空格 启动/停止 · F 强制 · R 重扫 · S 设置 · Q 退出",
+        hint_short = "空格/F/R/S/Q",
         msg_pause = "已暂停（空格继续）",
         msg_resume = "已继续",
         msg_run_on = "started: auto-summoning meteors",
@@ -163,8 +164,11 @@ local DICT = {
         msg_feed_is_trash = "投料口和垃圾箱配成同一面了：祭品会被直接扔掉。改设置页里的「投料口」",
         msg_feed_is_source = "投料口和祭品缓存配成同一面了：东西出不去。改设置页里的「投料口」",
         msg_landed = "陨星已落下，等采矿机启动",
-        msg_summon_ok = "祭品已被消耗，陨星正在落下",
+        msg_force = "强制召唤：跳过 LP 检查，直接投 %s",
+        msg_pinned = "LP 一直读成 %s（创造宝珠封顶），需求 %s 等不到「攒够」，按现有量硬上",
         msg_lp_delta = "LP %s → %s（这段时间掉了 %s）",
+        msg_summon_ok = "祭品已被消耗，陨星正在落下",
+        msg_pinned_skip = "LP 读数一直不动（创造宝珠？），这次不靠 LP 判断，直接等采矿机",
         msg_cost_suspect = "LP 掉了 %s，比表里的 %s 多不少：可能还有别的机器在扣 LP，先不改表",
         msg_cost_fixed = "%s 的实测消耗是 %s（表里写 %s），已记下，以后按实测值判断 LP",
         msg_summon_fail = "LP 没变化 = 祭品没被吃掉：检查①投料装置有没有把东西倒在主仪式石上方一格（花格箱要收到红石才会倒）②「投料输出」有没有指到那路红石。改完按空格重新启动",
@@ -229,10 +233,11 @@ local DICT = {
         btn_start = "Start",
         btn_stop = "Stop",
         btn_rescan = "Rescan",
+        btn_force = "Force",
         btn_quit = "Quit",
         btn_settings = "Setup",
-        hint = "space start/stop - R rescan - S setup - Q quit",
-        hint_short = "space/R/S/Q",
+        hint = "space start/stop - F force - R rescan - S setup - Q quit",
+        hint_short = "space/F/R/S/Q",
         msg_pause = "paused (space to resume)",
         msg_resume = "resumed",
         msg_nominer = "no meteor miner found: attach an adapter, then press R",
@@ -251,6 +256,9 @@ local DICT = {
         msg_feed_is_trash = "feed and trash point at the same side: offerings would be thrown away",
         msg_feed_is_source = "feed and cache point at the same side: nothing can move",
         msg_landed = "meteor landed, waiting for the miner",
+        msg_force = "force summon: skipping LP checks, feeding %s",
+        msg_pinned = "LP always reads %s (creative orb cap) while %s is needed; cannot wait for more, trying anyway",
+        msg_pinned_skip = "LP reading never moves (creative orb?) - skipping the LP verdict and waiting for the miner",
         msg_summon_ok = "offering consumed, the meteor is falling",
         msg_lp_delta = "LP %s -> %s (dropped %s in that window)",
         msg_cost_suspect = "LP dropped %s, far more than the %s in the table: something else may be draining LP, table left alone",
@@ -794,6 +802,21 @@ local function rememberOrbSide(side)
     say(string.format("自动认到宝珠在 %s 面（已存进 cfg）", tostring(side)))
 end
 
+--- 记一下 LP 读数有没有在动。
+--- 创造类宝珠（阿蒙克那种「始终存储等同上限」）读出来永远是同一个数，
+--- 这时候「LP 有没有掉」就不能用来判断祭品吃没吃掉了。
+local function noteLP(value)
+    if value == nil then return nil end
+    if S.lpLast == value then
+        S.lpSame = (S.lpSame or 0) + 1
+    else
+        S.lpSame = 0
+        S.lpLast = value
+    end
+    S.lpPinned = (S.lpSame or 0) >= 3
+    return value
+end
+
 --- 读 LP：先看配置/记住的那一面，读不到就全扫一遍（10 秒最多扫一次）
 local function readLP()
     if not S.transposer then return nil end
@@ -802,7 +825,7 @@ local function readLP()
     if side ~= nil then
         local _, stack = firstSlot(side)
         local lp = stackEssence(stack)
-        if lp then return lp end
+        if lp then return noteLP(lp) end
     end
 
     if S.orbScannedAt and (now() - S.orbScannedAt) < 10 then return nil end
@@ -825,7 +848,7 @@ local function readLP()
         end
     end
 
-    return best
+    return noteLP(best)
 end
 
 local function pickOffering()
@@ -937,8 +960,15 @@ local function lpNeeded(item)
     return costOf(item) + activationCost() + (tonumber(S.cfg.lp_margin) or 0)
 end
 
+--- 创造类宝珠（阿蒙克）上限 10 亿，读数永远等于上限；
+--- 只有「读数封顶 + 接近 10 亿」才当成创造宝珠，普通宝珠攒不动就是真的不够
+local function orbCapped(lp)
+    return S.lpPinned and (tonumber(lp) or 0) >= 900000000
+end
+
 --- 真正发起一轮：lp 检查在这里再兜一次底（绝不在 LP 不够时启动仪式）
-local function startCycle(item)
+--- force = true 时跳过所有 LP 检查（「强制召唤」按钮，给超上限祭品/创造宝珠用）
+local function startCycle(item, force)
     if #S.miners == 0 then say(t("msg_nominer")) setPhase("error") return false end
     if not S.redstone then say(t("msg_nored")) setPhase("error") return false end
     if not S.transposer then say(t("msg_notrans")) setPhase("error") return false end
@@ -955,19 +985,28 @@ local function startCycle(item)
     local lp = readLP()
     S.lp = lp
 
-    if lp == nil then
+    if force then
+        say(string.format(t("msg_force"), item.label))
+        S.lpShort = nil
+    elseif lp == nil then
         S.lpShort = true
         if S.cfg.require_lp ~= false then
             say(t("msg_nolp_read"))
             setPhase("no_lp")
             return false
         end
-    elseif lp < lpNeeded(item) then
+    elseif lp < lpNeeded(item) and not orbCapped(lp) then
         S.lpShort = true
         say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(costOf(item)),
             fmt(activationCost()), fmt(lp)))
         setPhase("waiting_lp")
         return false
+    end
+
+    -- LP 读数一直不动（创造类宝珠读出来永远封顶），需求又比它大：
+    -- 这种情况下「攒够」永远等不到，直接按现有量尝试，失败也没别的办法
+    if not force and lp and lp < lpNeeded(item) and orbCapped(lp) then
+        say(string.format(t("msg_pinned"), compact(lp), compact(lpNeeded(item))))
     end
 
     S.lpShort = nil
@@ -1050,6 +1089,13 @@ local function step()
                 spent = S.lpBeforeSummon - lpNow
             end
             local catalog = (S.offering and tonumber(S.offering.lp)) or 0
+
+            -- 创造宝珠读出来永远一个数：LP 差值不能用来判断祭品吃没吃掉，直接等采矿机
+            if orbCapped(S.lpBeforeSummon) then
+                say(t("msg_pinned_skip"))
+                setPhase("starting")
+                return
+            end
 
             if spent and spent > 0 then
                 say(string.format(t("msg_lp_delta"),
@@ -1176,7 +1222,10 @@ local function step()
         return
     end
 
-    if lp and lp < lpNeeded(item) then
+    -- 创造宝珠读数永远封顶：这种情况等不到「攒够」，直接放行让 startCycle 决定
+    if lp and lp < lpNeeded(item) and not orbCapped(lp) then
+        -- 读数已经贴着 10 亿上限、但还没攒够 3 次确认：先别喊不足，免得创造宝珠开机时误报一次
+        if (tonumber(lp) or 0) >= 900000000 and (S.lpSame or 0) < 3 then return end
         S.lpShort = true
         if S.phase ~= "waiting_lp" then
             say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(costOf(item)),
@@ -1655,12 +1704,13 @@ local function actionsComponent()
 
         place({
             { label = S.enabled and t("btn_stop") or t("btn_start"), action = "toggle", active = S.enabled },
-            { label = t("btn_rescan"), action = "rescan" },
+            { label = t("btn_force"), action = "force" },
         })
         place({
+            { label = t("btn_rescan"), action = "rescan" },
             { label = t("btn_settings"), action = "settings" },
-            { label = t("btn_quit"), action = "quit", role = "danger" },
         })
+        place({ { label = t("btn_quit"), action = "quit", wide = true, role = "danger" } })
     end
 
     return { key = "actions", rect = box, fingerprint = fingerprint, draw = draw }
@@ -1773,6 +1823,10 @@ local function doAction(action)
         end
     elseif action == "rescan" then
         say(string.format(t("msg_scan"), scan()))
+    elseif action == "force" then
+        -- 强制召唤：不管 LP 够不够，直接投一颗
+        if not S.enabled then S.enabled = true end
+        startCycle(nil, true)
     elseif action == "settings" then
         openPage("settings")
     elseif action == "quit" then
@@ -1861,6 +1915,7 @@ local function onEvent(name, address, arg1, arg2, arg3)
 
         -- 空格：char 是 " "（码点 32），有些版本只看键码 57
         if char == " " or code == 57 then doAction("toggle")
+        elseif char == "f" or char == "F" then doAction("force")
         elseif char == "r" or char == "R" then doAction("rescan")
         elseif char == "s" or char == "S" then doAction("settings")
         elseif char == "q" or char == "Q" then doAction("quit")
