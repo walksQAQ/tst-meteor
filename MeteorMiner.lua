@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.14-gui"
+local VERSION = "v0.14.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -163,7 +163,9 @@ local DICT = {
         msg_feed_is_trash = "投料口和垃圾箱配成同一面了：祭品会被直接扔掉。改设置页里的「投料口」",
         msg_feed_is_source = "投料口和祭品缓存配成同一面了：东西出不去。改设置页里的「投料口」",
         msg_landed = "陨星已落下，等采矿机启动",
-        msg_summon_ok = "祭品已被消耗（LP 扣了 %s），陨星正在落下",
+        msg_summon_ok = "祭品已被消耗，陨星正在落下",
+        msg_lp_delta = "LP %s → %s（这段时间掉了 %s）",
+        msg_cost_suspect = "LP 掉了 %s，比表里的 %s 多不少：可能还有别的机器在扣 LP，先不改表",
         msg_cost_fixed = "%s 的实测消耗是 %s（表里写 %s），已记下，以后按实测值判断 LP",
         msg_summon_fail = "LP 没变化 = 祭品没被吃掉：检查①投料装置有没有把东西倒在主仪式石上方一格（花格箱要收到红石才会倒）②「投料输出」有没有指到那路红石。改完按空格重新启动",
         msg_started = "采矿机开始工作",
@@ -249,7 +251,9 @@ local DICT = {
         msg_feed_is_trash = "feed and trash point at the same side: offerings would be thrown away",
         msg_feed_is_source = "feed and cache point at the same side: nothing can move",
         msg_landed = "meteor landed, waiting for the miner",
-        msg_summon_ok = "offering consumed (LP -%s), the meteor is falling",
+        msg_summon_ok = "offering consumed, the meteor is falling",
+        msg_lp_delta = "LP %s -> %s (dropped %s in that window)",
+        msg_cost_suspect = "LP dropped %s, far more than the %s in the table: something else may be draining LP, table left alone",
         msg_cost_fixed = "measured cost for %s is %s (table says %s); saved, LP checks will use it",
         msg_summon_fail = "LP unchanged = the offering was not consumed: check that the feeder actually dropped it above the ritual stone (a crate needs a redstone pulse). Press space to restart",
         msg_started = "miner started",
@@ -904,8 +908,16 @@ local function costOf(item)
     if not item then return 0 end
     local key = item.key or ((item.name or "?") .. ":" .. tostring(item.damage or 0))
     local measured = S.cfg.costs and tonumber(S.cfg.costs[key])
-    if measured and measured > 0 then return measured end
-    return tonumber(item.lp) or 0
+    local catalog = tonumber(item.lp) or 0
+    if measured and measured > 0 then
+        -- 明显超过表值的「实测」多半是把别的机器的消耗算进来了，不采信
+        if catalog > 0 and measured > catalog * 1.6 then
+            S.cfg.costs[key] = nil
+            return catalog
+        end
+        return measured
+    end
+    return catalog
 end
 
 local function costMeasured(item)
@@ -1009,29 +1021,47 @@ local function step()
             ritualOff()
 
             -- 用灵魂网络 LP 的变化确认「祭品真的被吃了」：
-            -- 召唤成功时仪式会扣掉催化物对应的 LP，没扣就是没吃到
-            local spent
+            -- 召唤成功时仪式会扣掉催化物对应的 LP，没扣就是没吃到。
+            -- 注意这里量的只是「这 12 秒里网络掉了多少」，可能混进别的消耗
+            -- （其它仪式/祭坛），所以只把它当日志证据，不当成祭品成本。
             local lpNow = readLP()
+            local spent
             if lpNow and S.lpBeforeSummon then
                 spent = S.lpBeforeSummon - lpNow
             end
-            local cost = costOf(S.offering)
+            local catalog = (S.offering and tonumber(S.offering.lp)) or 0
 
-            if spent and cost > 0 and spent >= cost * 0.5 then
-                -- 真机测到的量跟表里不一样就记下来，下次直接用实测值判断 LP 够不够
-                if S.offering and math.abs(spent - (tonumber(S.offering.lp) or 0)) > (tonumber(S.offering.lp) or 0) * 0.1 then
-                    S.cfg.costs = S.cfg.costs or {}
+            if spent and spent > 0 then
+                say(string.format(t("msg_lp_delta"),
+                    compact(S.lpBeforeSummon), compact(lpNow), compact(spent)))
+            end
+
+            if spent and catalog > 0 and spent >= catalog * 0.5 then
+                -- 只有「量到的差值」落在表值的 0.85~1.6 倍之间才认为是同一笔消耗；
+                -- 超出这个范围说明还有别的机器在扣 LP（或多个仪式一起响），别拿它改表
+                local plausible = spent >= catalog * 0.85 and spent <= catalog * 1.6
+                if plausible and S.offering then
                     local key = S.offering.key or ((S.offering.name or "?") .. ":" .. tostring(S.offering.damage or 0))
-                    if not S.cfg.costs[key] or math.abs(S.cfg.costs[key] - spent) > spent * 0.05 then
-                        S.cfg.costs[key] = math.floor(spent)
-                        saveConfig()
-                        say(string.format(t("msg_cost_fixed"), S.offering.label,
-                            compact(spent), compact(S.offering.lp or 0)))
+                    S.costVotes = S.costVotes or {}
+                    local vote = S.costVotes[key]
+                    if not vote or math.abs(vote - spent) > spent * 0.1 then
+                        S.costVotes[key] = spent          -- 第一次：先记一笔，不下结论
+                    else
+                        -- 连续两次量到差不多的值，才写进 cfg
+                        S.cfg.costs = S.cfg.costs or {}
+                        if math.abs((S.cfg.costs[key] or 0) - spent) > spent * 0.05 then
+                            S.cfg.costs[key] = math.floor(spent)
+                            saveConfig()
+                            say(string.format(t("msg_cost_fixed"), S.offering.label,
+                                compact(spent), compact(catalog)))
+                        end
                     end
+                elseif spent > catalog * 1.6 then
+                    say(string.format(t("msg_cost_suspect"), compact(spent), compact(catalog)))
                 end
-                say(string.format(t("msg_summon_ok"), compact(spent)))
+                say(t("msg_summon_ok"))
                 setPhase("starting")
-            elseif spent and cost > 0 then
+            elseif spent and catalog > 0 then
                 say(t("msg_summon_fail"))
                 setPhase("error")
             else
