@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.17-gui"
+local VERSION = "v0.17.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -171,6 +171,7 @@ local DICT = {
         msg_lp_delta = "LP %s → %s（这段时间掉了 %s）",
         msg_summon_ok = "祭品已被消耗，陨星正在落下",
         msg_pinned_skip = "LP 读数一直不动（创造宝珠？），这次不靠 LP 判断，直接等采矿机",
+        msg_lp_rising = "LP 正在充能（读数在涨），差值会被充能抵消，这次不靠 LP 判断，直接等采矿机",
         msg_cost_suspect = "LP 掉了 %s，比表里的 %s 多不少：可能还有别的机器在扣 LP，先不改表",
         msg_cost_fixed = "%s 的实测消耗是 %s（表里写 %s），已记下，以后按实测值判断 LP",
         msg_summon_fail = "LP 没变化 = 祭品没被吃掉：检查①投料装置有没有把东西倒在主仪式石上方一格（花格箱要收到红石才会倒）②「投料输出」有没有指到那路红石。改完按空格重新启动",
@@ -263,6 +264,7 @@ local DICT = {
         msg_force = "force summon: skipping LP checks, feeding %s",
         msg_pinned = "LP always reads %s (creative orb cap) while %s is needed; cannot wait for more, trying anyway",
         msg_pinned_skip = "LP reading never moves (creative orb?) - skipping the LP verdict and waiting for the miner",
+        msg_lp_rising = "LP is recharging (reading went up), so the delta is unreliable - skipping the LP verdict and waiting for the miner",
         msg_summon_ok = "offering consumed, the meteor is falling",
         msg_lp_delta = "LP %s -> %s (dropped %s in that window)",
         msg_cost_suspect = "LP dropped %s, far more than the %s in the table: something else may be draining LP, table left alone",
@@ -809,8 +811,13 @@ end
 --- 记一下 LP 读数有没有在动。
 --- 创造类宝珠（阿蒙克那种「始终存储等同上限」）读出来永远是同一个数，
 --- 这时候「LP 有没有掉」就不能用来判断祭品吃没吃掉了。
+--- 另外「充能很快」时读数一直在涨，差值同样会被充能抵消甚至变成负数。
 local function noteLP(value)
     if value == nil then return nil end
+    -- 涨 / 跌：用上一次读数做比较（充能速度快的存档要靠它判断差值可不可信）
+    if S.lpLast ~= nil then
+        S.lpRising = value > S.lpLast
+    end
     if S.lpLast == value then
         S.lpSame = (S.lpSame or 0) + 1
     else
@@ -1115,6 +1122,13 @@ local function step()
             -- 创造宝珠读出来永远一个数：LP 差值不能用来判断祭品吃没吃掉，直接等采矿机
             if orbCapped(S.lpBeforeSummon) then
                 say(t("msg_pinned_skip"))
+                setPhase("starting")
+                return
+            end
+
+            -- LP 正在充能（读数在涨）或者这段时间净涨：差值被充能盖住了，不能用来判断
+            if S.lpRising or (spent and spent < 0) then
+                say(t("msg_lp_rising"))
                 setPhase("starting")
                 return
             end
