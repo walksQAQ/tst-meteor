@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.10.1-gui"
+local VERSION = "v0.10.2-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -493,9 +493,9 @@ local DEFAULTS = {
     ritual_retry = 2,
     keep_miner_on = true,
     require_lp = true,       -- 读不到 LP 就不启动（false = 盲跑，不推荐）
-    poll = 0.5,                  -- 状态机节拍（秒）
+    poll = 1.0,                  -- 状态机节拍（秒）
     probe_interval = 2.0,        -- 待机时采矿机状态读取间隔（秒）
-    progress_interval = 0.5,     -- 开采中进度读取间隔（秒），想更顺滑就调小
+    progress_interval = 5.0,     -- 开采中进度读取间隔（秒），调大能减轻 MC 主线程负担
     lp_interval = 3.0,           -- LP 读取间隔（秒）
     ui_interval = 0.5,           -- 界面重绘间隔（秒）
 }
@@ -894,12 +894,12 @@ local function step()
     local stamp = now()
 
     -- 采矿机状态不用每 tick 都读：按 probe_interval 来；
-    -- 落地/启动要抢时间，开采中要看清进度，各自用更快的间隔
+    -- 落地/启动要抢时间，开采中可以放慢（减轻 MC 主线程负担）
     local interval = tonumber(S.cfg.probe_interval) or 2.0
     if S.phase == "landing" or S.phase == "starting" then
-        interval = math.min(interval, 0.5)
+        interval = math.min(interval, 1.0)
     elseif S.phase == "mining" then
-        interval = math.min(interval, tonumber(S.cfg.progress_interval) or 0.5)
+        interval = math.min(interval, tonumber(S.cfg.progress_interval) or 5.0)
     end
     if not S.probeAt or stamp - S.probeAt >= interval then
         S.probe = probe()
@@ -964,7 +964,10 @@ local function step()
             S.waitingCount = 0
         end
 
-        if S.waitingCount >= 3 then
+        -- 采集间隔大时少等几次，别让「采完之后到下一颗」空太久：
+        -- 5 秒一采 → 2 次（约 10 秒）就算采完；快采样时仍要 3 次以防抖
+        local needSamples = ((tonumber(S.cfg.progress_interval) or 5) >= 3) and 2 or 3
+        if S.waitingCount >= needSamples then
             local spent = now() - S.started
             S.lastDuration = spent
             S.waitingCount = 0
@@ -1083,7 +1086,7 @@ local FIELDS = {
     { key = "mine_timeout",     label = { "开采超时 (秒)", "mine timeout (s)" }, kind = "num", step = 60, min = 60, max = 86400 },
     { key = "ritual_retry",     label = { "启动重试次数", "retry count" }, kind = "num", step = 1, min = 0, max = 10 },
     { key = "probe_interval",   label = { "扫描间隔 (秒)", "probe interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
-    { key = "progress_interval", label = { "开采读数 (秒)", "mining read (s)" }, kind = "num", step = 0.25, min = 0.25, max = 5 },
+    { key = "progress_interval", label = { "开采读数 (秒)", "mining read (s)" }, kind = "num", step = 1, min = 1, max = 30 },
     { key = "lp_interval",      label = { "LP 读取间隔 (秒)", "LP interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
     { key = "keep_miner_on",    label = { "退出时保留采矿机", "keep miner on quit" }, kind = "bool" },
     { key = "lang",             label = { "界面语言", "language" }, kind = "lang" },
