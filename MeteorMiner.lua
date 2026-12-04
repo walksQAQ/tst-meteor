@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.8.1-gui"
+local VERSION = "v0.8.2-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -140,7 +140,7 @@ local DICT = {
         msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R",
         msg_nored = "没有红石 IO 端口：仪式没法启动",
         msg_notrans = "没有转运器：祭品塞不进去",
-        msg_feed_hint = "提示：仪式只吃「掉在主仪式石上方一格」的物品。投料口如果是箱子/花格箱，里面不会掉出来 —— 换成投掷器并在「投料输出」指定红石口",
+        msg_feed_hint = "提示：投料装置得能把祭品倒在「主仪式石上方一格」。花格箱 / 投掷器这类会自动倒出来的，记得在「投料输出」里指到触发它的红石口；纯箱子不会倒东西",
         msg_noitem = "祭品缓存箱是空的，等待中",
         msg_noorb = "宝珠箱里没有宝珠，读不到 LP",
         msg_black = "非白名单祭品 %s（%s），丢进垃圾箱",
@@ -154,7 +154,7 @@ local DICT = {
         msg_feed_is_source = "投料口和祭品缓存配成同一面了：东西出不去。改设置页里的「投料口」",
         msg_landed = "陨星已落下，等采矿机启动",
         msg_summon_ok = "祭品已被消耗（LP 扣了 %s），陨星正在落下",
-        msg_summon_fail = "LP 没变化 = 祭品没被吃掉：多半没落到主仪式石上方。检查投料口是不是投掷器/漏斗（箱子不会掉东西），改完按空格重新启动",
+        msg_summon_fail = "LP 没变化 = 祭品没被吃掉：检查①投料装置有没有把东西倒在主仪式石上方一格（花格箱要收到红石才会倒）②「投料输出」有没有指到那路红石。改完按空格重新启动",
         msg_started = "采矿机开始工作",
         msg_run_on = "已启动：开始自动召唤陨星",
         msg_run_off = "已停止：不会再召唤新的（当前这颗会让它自己采完）",
@@ -218,7 +218,7 @@ local DICT = {
         msg_nominer = "no meteor miner found: attach an adapter, then press R",
         msg_nored = "no redstone port: the ritual cannot be started",
         msg_notrans = "no transposer: cannot feed offerings",
-        msg_feed_hint = "note: the ritual only eats items DROPPED above the master ritual stone. A chest/crate will not drop anything - use a dropper and set the feed pulse side",
+        msg_feed_hint = "note: the feeder must be able to DROP the offering above the master ritual stone (one block above). Crates/droppers work - just point the feed pulse side at the redstone that triggers them; a plain chest never drops anything",
         msg_noitem = "offering cache is empty",
         msg_noorb = "no orb in the orb chest, LP unknown",
         msg_black = "offering %s (%s) is not whitelisted, sent to trash",
@@ -232,7 +232,7 @@ local DICT = {
         msg_feed_is_source = "feed and cache point at the same side: nothing can move",
         msg_landed = "meteor landed, waiting for the miner",
         msg_summon_ok = "offering consumed (LP -%s), the meteor is falling",
-        msg_summon_fail = "LP unchanged = offering was not consumed: it probably never landed on the ritual stone. Use a dropper (a chest never drops items), then press F",
+        msg_summon_fail = "LP unchanged = the offering was not consumed: check that the feeder actually dropped it above the ritual stone (a crate needs the redstone pulse) and that the feed pulse side is wired. Press space to restart",
         msg_started = "miner started",
         msg_done = "meteor cleared (%s)",
         msg_retry = "miner did not start in %ds, re-summoning (#%d)",
