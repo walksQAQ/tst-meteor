@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.14.1-gui"
+local VERSION = "v0.15-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -156,7 +156,7 @@ local DICT = {
         msg_black = "非白名单祭品 %s（%s），丢进垃圾箱",
         msg_offerings_missing = "祭品表没加载成功（/home/offerings.lua 缺失或损坏），为免把东西全扔了，已暂停。装好 offerings.lua 后按空格继续",
         msg_offerings_ok = "祭品表 %d 条",
-        msg_low = "LP 不足：需要 %s，当前 %s（够之前不会启动仪式）",
+        msg_low = "LP 不足：需要 %s（祭品 %s + 激活 %s），当前 %s（够之前不会启动仪式）",
         msg_nolp_read = "读不到 LP：宝珠箱里没有宝珠，或者宝珠那面没接转运器",
         msg_feed = "已把 %s 投入 %s 面的容器，启动仪式",
         msg_feed_fail = "投料失败：%s",
@@ -244,7 +244,7 @@ local DICT = {
         msg_black = "offering %s (%s) is not whitelisted, sent to trash",
         msg_offerings_missing = "offerings table failed to load (/home/offerings.lua missing or broken); paused to avoid trashing everything",
         msg_offerings_ok = "offerings table: %d entries",
-        msg_low = "not enough LP: need %s, have %s (the ritual is not started)",
+        msg_low = "not enough LP: need %s (offering %s + activation %s), have %s (the ritual is not started)",
         msg_nolp_read = "cannot read LP: no orb in the orb chest, or that side has no transposer",
         msg_feed = "fed %s into the %s side, starting the ritual",
         msg_feed_fail = "feed failed: %s",
@@ -511,6 +511,8 @@ local DEFAULTS = {
     side_trash = sides.north,
     side_orb = nil,
     lp_margin = 1000,
+    activation_cost = 100000,    -- 激活水晶每敲一次扣的 LP（一颗只需敲一次）
+    pulse_len = 0.5,             -- 红石脉冲时长（秒）：敲一次就松手，长时间保持会反复激活
     land_delay = 12,
     start_timeout = 90,
     mine_timeout = 3600,
@@ -926,8 +928,13 @@ local function costMeasured(item)
     return (S.cfg.costs and S.cfg.costs[key]) ~= nil
 end
 
+--- 一次召唤要准备多少 LP：祭品 + 激活水晶那一下（每颗都要重新激活）
+local function activationCost()
+    return tonumber(S.cfg.activation_cost) or 0
+end
+
 local function lpNeeded(item)
-    return costOf(item) + (tonumber(S.cfg.lp_margin) or 0)
+    return costOf(item) + activationCost() + (tonumber(S.cfg.lp_margin) or 0)
 end
 
 --- 真正发起一轮：lp 检查在这里再兜一次底（绝不在 LP 不够时启动仪式）
@@ -957,7 +964,8 @@ local function startCycle(item)
         end
     elseif lp < lpNeeded(item) then
         S.lpShort = true
-        say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(lp)))
+        say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(costOf(item)),
+            fmt(activationCost()), fmt(lp)))
         setPhase("waiting_lp")
         return false
     end
@@ -985,7 +993,11 @@ local function startCycle(item)
     end
 
     S.offering = item
-    ritualOn()          -- 激活仪式（投料装置如果和仪式同一路红石，也会一起被触发）
+    -- 只「敲一下」：激活水晶是按红石信号工作的，信号一直挂着会持续再敲，
+    -- 每敲一次就是额外 10 万 LP，还会反复投祭品。所以给短脉冲，到点立刻松手。
+    ritualOn()
+    S.pulseAt = now()
+    S.pulseDone = false
     markRunning(item.label)   -- 标记「正在跑一颗」，异常停机时下次启动能发现
     say(string.format(t("msg_feed"), item.label, sideLabel(S.cfg.side_feed)))
     S.cycle = S.cycle + 1
@@ -1017,6 +1029,14 @@ local function step()
     if S.phase == "recover" then return end
 
     if S.phase == "landing" then
+        -- 脉冲到点就松手：一顆只敲一次
+        if not S.pulseDone then
+            if now() - (S.pulseAt or 0) >= (tonumber(S.cfg.pulse_len) or 0.5) then
+                ritualOff()
+                S.pulseDone = true
+            end
+        end
+
         if now() - S.phaseAt >= (tonumber(S.cfg.land_delay) or 12) then
             ritualOff()
 
@@ -1159,7 +1179,8 @@ local function step()
     if lp and lp < lpNeeded(item) then
         S.lpShort = true
         if S.phase ~= "waiting_lp" then
-            say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(lp)))
+            say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(costOf(item)),
+                fmt(activationCost()), fmt(lp)))
             setPhase("waiting_lp")
         end
         return
@@ -1229,6 +1250,8 @@ local FIELDS = {
     { kind = "header", label = { "运行参数", "Run params" } },
     { key = "require_lp",       label = { "必须读到 LP", "require LP" }, kind = "bool" },
     { key = "lp_margin",        label = { "LP 余量", "LP margin" }, kind = "num", step = 1000, min = 0, max = 1e9 },
+    { key = "activation_cost",  label = { "单次激活 (LP)", "activation (LP)" }, kind = "num", step = 10000, min = 0, max = 10000000 },
+    { key = "pulse_len",        label = { "脉冲时长 (秒)", "pulse length (s)" }, kind = "num", step = 0.1, min = 0.1, max = 5 },
     { key = "land_delay",       label = { "落地等待 (秒)", "land delay (s)" }, kind = "num", step = 1, min = 1, max = 120 },
     { key = "start_timeout",    label = { "启动超时 (秒)", "start timeout (s)" }, kind = "num", step = 5, min = 10, max = 600 },
     { key = "mine_timeout",     label = { "开采超时 (秒)", "mine timeout (s)" }, kind = "num", step = 60, min = 60, max = 86400 },
@@ -1539,7 +1562,8 @@ local function statusComponent()
         local item = S.offering or S.nextOffering
 
         row(t("lbl_lp"), S.lp and compact(S.lp) or "-", "success")
-        local needText = item and (compact(costOf(item)) .. " L") or "-"
+        -- 「本颗需求」= 祭品 + 激活那一下（这两笔是这次真的会扣掉的）
+        local needText = item and (compact(costOf(item) + activationCost()) .. " L") or "-"
         if item and costMeasured(item) then needText = needText .. "·实测" end
         row(t("lbl_need"), needText, "muted")
 
@@ -1552,8 +1576,9 @@ local function statusComponent()
         local marginText
         if left then
             marginText = compact(left)
-            if left >= 0 and (item.lp or 0) > 0 then
-                local count = math.floor(S.lp / item.lp)
+            local perCycle = costOf(item) + activationCost()
+            if left >= 0 and perCycle > 0 then
+                local count = math.floor(S.lp / perCycle)
                 if count > 9999 then count = "9999+" end
                 marginText = string.format("%s · 够%s颗", marginText, tostring(count))
             end
@@ -1993,7 +2018,10 @@ local function main()
                     setPhase("error")
                 end
             end
-            nextState = stamp + (tonumber(S.cfg.poll) or 0.5)
+            -- 脉冲期间把节拍加快到 0.25 秒，别让 0.5 秒的脉冲被拉成 1 秒
+            local tick = tonumber(S.cfg.poll) or 1.0
+            if S.phase == "landing" and not S.pulseDone then tick = 0.25 end
+            nextState = stamp + tick
             S.dirty = true
         end
 
