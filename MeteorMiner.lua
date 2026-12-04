@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.7-gui"
+local VERSION = "v0.7.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -139,7 +139,9 @@ local DICT = {
         msg_feed_hint = "提示：仪式只吃「掉在主仪式石上方一格」的物品。投料口如果是箱子/花格箱，里面不会掉出来 —— 换成投掷器并在「投料输出」指定红石口",
         msg_noitem = "祭品缓存箱是空的，等待中",
         msg_noorb = "宝珠箱里没有宝珠，读不到 LP",
-        msg_black = "非白名单祭品，丢进垃圾箱",
+        msg_black = "非白名单祭品 %s（%s），丢进垃圾箱",
+        msg_offerings_missing = "祭品表没加载成功（/home/offerings.lua 缺失或损坏），为免把东西全扔了，已暂停。装好 offerings.lua 后按空格继续",
+        msg_offerings_ok = "祭品表 %d 条",
         msg_low = "LP 不足：需要 %s，当前 %s（够之前不会启动仪式）",
         msg_nolp_read = "读不到 LP：宝珠箱里没有宝珠，或者宝珠那面没接转运器",
         msg_feed = "已把 %s 投入 %s 面的容器，启动仪式",
@@ -211,7 +213,9 @@ local DICT = {
         msg_feed_hint = "note: the ritual only eats items DROPPED above the master ritual stone. A chest/crate will not drop anything - use a dropper and set the feed pulse side",
         msg_noitem = "offering cache is empty",
         msg_noorb = "no orb in the orb chest, LP unknown",
-        msg_black = "offering not whitelisted, sending to trash",
+        msg_black = "offering %s (%s) is not whitelisted, sent to trash",
+        msg_offerings_missing = "offerings table failed to load (/home/offerings.lua missing or broken); paused to avoid trashing everything",
+        msg_offerings_ok = "offerings table: %d entries",
         msg_low = "not enough LP: need %s, have %s (the ritual is not started)",
         msg_nolp_read = "cannot read LP: no orb in the orb chest, or that side has no transposer",
         msg_feed = "fed %s into the %s side, starting the ritual",
@@ -538,12 +542,22 @@ local function saveConfig()
     end)
 end
 
+--- 读祭品表；返回条数。表空了/读不到是要命的：所有物品都会被当成白名单外丢掉
 local function loadOfferings()
+    S.offerings = {}
     local ok, data = pcall(function()
         local chunk = assert(loadfile("/home/offerings.lua"))
         return chunk()
     end)
-    S.offerings = (ok and type(data) == "table") and data or {}
+    if ok and type(data) == "table" then
+        S.offerings = data
+    end
+
+    local count = 0
+    for _ in pairs(S.offerings) do count = count + 1 end
+    S.offeringCount = count
+    S.offeringBroken = (count == 0)
+    return count
 end
 
 local function offeringInfo(stack)
@@ -737,11 +751,19 @@ local function pickOffering()
     local slot, stack = firstSlot(side)
     if not stack then return nil end
 
+    -- 祭品表没加载成功时，绝不能把东西当"非白名单"丢掉：那样会一箱一箱全扔了
+    if S.offeringBroken then
+        say(t("msg_offerings_missing"))
+        S.paused = true
+        return nil
+    end
+
     local info = offeringInfo(stack)
     if not info or not allowed(info) then
         if S.cfg.side_trash ~= nil then
             pcall(S.transposer.transferItem, side, S.cfg.side_trash, 64, slot)
-            say(t("msg_black") .. " " .. tostring(stack.label or stack.name))
+            say(string.format(t("msg_black"),
+                tostring(stack.label or stack.name), tostring(stack.name)))
         end
         return nil
     end
@@ -1731,6 +1753,14 @@ local function main()
     if #S.miners == 0 then say(t("msg_nominer")) end
     if not S.redstone then say(t("msg_nored")) end
     if not S.transposer then say(t("msg_notrans")) end
+
+    -- 祭品表加载情况必须报出来：表空了会把整箱东西都当"非白名单"丢掉
+    if S.offeringBroken then
+        say(t("msg_offerings_missing"))
+        S.paused = true
+    else
+        say(string.format(t("msg_offerings_ok"), S.offeringCount or 0))
+    end
 
     -- 没配「投料输出」时提醒一次：如果投料口只是个箱子，仪式不会消耗里面的东西
     if S.transposer and S.cfg.side_feed ~= nil and S.cfg.side_feed_signal == nil then
