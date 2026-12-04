@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.11.2-gui"
+local VERSION = "v0.11.3-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
@@ -1660,6 +1660,14 @@ local function dumpDiag()
     lines[#lines + 1] = string.format("side: ritual=%s feed=%s trash=%s orb=%s cache=%s",
         tostring(S.cfg.side_ritual), tostring(S.cfg.side_feed),
         tostring(S.cfg.side_trash), tostring(S.cfg.side_orb), tostring(S.cfg.side_item_in))
+    -- 最后一次点击解析到哪：点按钮没反应时可以靠这个判断是坐标没中还是逻辑没动
+    lines[#lines + 1] = "lastTouch: " .. tostring(S.lastTouch or "-")
+        .. "  buttons=" .. tostring(#buttons)
+    for _, button in ipairs(buttons) do
+        local box = button.rect
+        lines[#lines + 1] = string.format("  %s @ x=%d..%d y=%d",
+            tostring(button.action), box.x, box.x + box.w - 1, box.y)
+    end
     pcall(function()
         local file = assert(io.open(DIAG_PATH, "w"))
         file:write(table.concat(lines, "\n"))
@@ -1799,9 +1807,12 @@ local function onEvent(name, address, arg1, arg2, arg3)
         end
     elseif name == "touch" then
         local x, y = arg1, arg2
+        S.lastTouch = tostring(x) .. "," .. tostring(y)
         for _, button in ipairs(buttons) do
             local box = button.rect
-            if x >= box.x and x < box.x + box.w and y == box.y then
+            -- 上下各放宽一格：点偏一行也能生效（相邻按钮相隔 2 行，不会误触）
+            if x >= box.x and x < box.x + box.w and y >= box.y and y <= box.y + 1 then
+                S.lastTouch = S.lastTouch .. " → " .. tostring(button.action)
                 doAction(button.action)
                 return
             end
