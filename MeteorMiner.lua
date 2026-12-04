@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.7.1-gui"
+local VERSION = "v0.8-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -114,6 +114,7 @@ local DICT = {
         st_starting = "等采矿机启动",
         st_mining = "开采中",
         st_paused = "已暂停",
+        st_stopped = "未启动",
         st_error = "出错中断",
         st_none = "未配置",
         st_lp_short = "LP 不足",
@@ -122,17 +123,19 @@ local DICT = {
         kind_2 = "混合",
         kind_3 = "纯矿石",
         kind_none = "-",
-        btn_pause = "暂停",
-        btn_resume = "继续",
-        btn_summon = "召唤",
+        btn_start = "启动",
+        btn_stop = "停止",
         btn_rescan = "重扫",
         btn_diag = "诊断",
         btn_quit = "退出",
         btn_settings = "设置",
-        hint = "空格 暂停 · F 召唤 · R 重扫 · D 诊断 · Q 退出",
-        hint_short = "空格/F/R/D/Q",
+        hint = "空格 启动/停止 · R 重扫 · D 诊断 · S 设置 · Q 退出",
+        hint_short = "空格/R/D/S/Q",
         msg_pause = "已暂停（空格继续）",
         msg_resume = "已继续",
+        msg_run_on = "started: auto-summoning meteors",
+        msg_run_off = "stopped: no new summons (the current meteor may still be mined)",
+        msg_run_idle = "ready - press space (or Start) to begin",
         msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R",
         msg_nored = "没有红石 IO 端口：仪式没法启动",
         msg_notrans = "没有转运器：祭品塞不进去",
@@ -150,11 +153,14 @@ local DICT = {
         msg_feed_is_source = "投料口和祭品缓存配成同一面了：东西出不去。改设置页里的「投料口」",
         msg_landed = "陨星已落下，等采矿机启动",
         msg_summon_ok = "祭品已被消耗（LP 扣了 %s），陨星正在落下",
-        msg_summon_fail = "LP 没变化 = 祭品没被吃掉：多半没落到主仪式石上方。检查投料口是不是投掷器/漏斗（箱子不会掉东西），改完按 F 重试",
+        msg_summon_fail = "LP 没变化 = 祭品没被吃掉：多半没落到主仪式石上方。检查投料口是不是投掷器/漏斗（箱子不会掉东西），改完按空格重新启动",
         msg_started = "采矿机开始工作",
+        msg_run_on = "已启动：开始自动召唤陨星",
+        msg_run_off = "已停止：不会再召唤新的（当前这颗会让它自己采完）",
+        msg_run_idle = "已就绪，按空格（或点「启动」）开始自动召唤",
         msg_done = "这颗采完了（用时 %s）",
         msg_retry = "采矿机没在 %d 秒内启动，重新召唤（第 %d 次）",
-        msg_giveup = "多次没启动，已停下：①祭品要作为掉落物落在主仪式石上方一格（塞进箱子不算）②落点别有残块。改完按 F 重试",
+        msg_giveup = "多次没启动，已停下：①祭品要作为掉落物落在主仪式石上方一格（塞进箱子不算）②落点别有残块。改完按空格重新启动",
         msg_stall = "开采超时（%s），检查是否卡住",
         msg_cycle = "第 %d 颗陨星",
         msg_scan = "重扫设备：%d 台采矿机",
@@ -188,6 +194,7 @@ local DICT = {
         st_starting = "waiting for miner",
         st_mining = "mining",
         st_paused = "paused",
+        st_stopped = "stopped",
         st_error = "error",
         st_none = "not configured",
         st_lp_short = "not enough LP",
@@ -196,15 +203,14 @@ local DICT = {
         kind_2 = "mixed",
         kind_3 = "pure ore",
         kind_none = "-",
-        btn_pause = "Pause",
-        btn_resume = "Resume",
-        btn_summon = "Summon",
+        btn_start = "Start",
+        btn_stop = "Stop",
         btn_rescan = "Rescan",
         btn_diag = "Diag",
         btn_quit = "Quit",
         btn_settings = "Setup",
-        hint = "space pause - F summon - R rescan - D diag - Q quit",
-        hint_short = "space/F/R/D/Q",
+        hint = "space start/stop - R rescan - D diag - S setup - Q quit",
+        hint_short = "space/R/D/S/Q",
         msg_pause = "paused (space to resume)",
         msg_resume = "resumed",
         msg_nominer = "no meteor miner found: attach an adapter, then press R",
@@ -489,7 +495,7 @@ local DEFAULTS = {
 
 S = {
     cfg = {},
-    paused = false,
+    enabled = false,        -- 不开机自动跑，等玩家按空格/点「启动」
     phase = "idle",
     phaseAt = 0,
     cycle = 0,
@@ -754,7 +760,7 @@ local function pickOffering()
     -- 祭品表没加载成功时，绝不能把东西当"非白名单"丢掉：那样会一箱一箱全扔了
     if S.offeringBroken then
         say(t("msg_offerings_missing"))
-        S.paused = true
+        S.enabled = false
         return nil
     end
 
@@ -995,7 +1001,7 @@ local function step()
     end
 
     -- 待机 / 等 LP：定期重新评估（LP 一够就立刻开工）
-    if S.paused then return end
+    if not S.enabled then return end
 
     local item = pickOffering()
     if not item then
@@ -1296,7 +1302,7 @@ local PHASE_KEY = {
 }
 
 local function phaseText()
-    if S.paused then return t("st_paused"), "warning" end
+    if not S.enabled then return t("st_stopped"), "muted" end
     local key = PHASE_KEY[S.phase] or "st_idle"
     local role = (S.phase == "error") and "danger"
         or (S.phase == "mining") and "success"
@@ -1312,7 +1318,7 @@ local function headerComponent()
 
     local function fingerprint()
         return table.concat({
-            tostring(S.cfg.lang), tostring(box.w), tostring(S.paused),
+            tostring(S.cfg.lang), tostring(box.w), tostring(S.enabled),
             tostring(S.phase), tostring(#S.logs), tostring(S.page),
         }, "|")
     end
@@ -1324,7 +1330,7 @@ local function headerComponent()
         if S.page == "settings" then
             hint = t("set_hint")
         else
-            hint = (box.w >= 78) and (t("hint") .. " · S 设置") or t("hint_short")
+            hint = (box.w >= 78) and t("hint") or t("hint_short")
         end
         painter:textRight(2, 1, box.w - 2, hint .. " ", "muted", "menu")
     end
@@ -1340,7 +1346,7 @@ local function statusComponent()
         local probeInfo = S.probe or {}
         return table.concat({
             tostring(S.cfg.lang), tostring(box.w), tostring(box.h), tostring(S.phase),
-            tostring(S.paused), tostring(probeInfo.prog), tostring(probeInfo.maxp),
+            tostring(S.enabled), tostring(probeInfo.prog), tostring(probeInfo.maxp),
             tostring(#S.miners), tostring(S.lp),
             tostring(S.offering and S.offering.label or "-"),
             tostring(S.cycle), tostring(S.lastDuration),
@@ -1421,7 +1427,7 @@ local function actionsComponent()
     local function fingerprint()
         return table.concat({
             tostring(S.cfg.lang), tostring(box.w), tostring(box.h),
-            tostring(S.paused), tostring(S.phase),
+            tostring(S.enabled), tostring(S.phase),
         }, "|")
     end
 
@@ -1448,17 +1454,14 @@ local function actionsComponent()
         end
 
         place({
-            { label = S.paused and t("btn_resume") or t("btn_pause"), action = "pause", active = S.paused },
-            { label = t("btn_summon"), action = "summon" },
-        })
-        place({
+            { label = S.enabled and t("btn_stop") or t("btn_start"), action = "toggle", active = S.enabled },
             { label = t("btn_rescan"), action = "rescan" },
-            { label = t("btn_diag"), action = "diag" },
         })
         place({
+            { label = t("btn_diag"), action = "diag" },
             { label = t("btn_settings"), action = "settings" },
-            { label = t("btn_quit"), action = "quit", role = "danger" },
         })
+        place({ { label = t("btn_quit"), action = "quit", wide = true, role = "danger" } })
     end
 
     return { key = "actions", rect = box, fingerprint = fingerprint, draw = draw }
@@ -1540,7 +1543,7 @@ local function dumpDiag()
     local lines = {
         "MeteorMiner " .. VERSION,
         os.date("%Y-%m-%d %H:%M:%S"),
-        "phase=" .. tostring(S.phase) .. " paused=" .. tostring(S.paused),
+        "phase=" .. tostring(S.phase) .. " enabled=" .. tostring(S.enabled),
         "miners=" .. #S.miners .. " redstone=" .. tostring(S.redstone ~= nil)
             .. " transposer=" .. tostring(S.transposer ~= nil),
         "lp=" .. tostring(S.lp),
@@ -1592,11 +1595,16 @@ local function openPage(page)
 end
 
 local function doAction(action)
-    if action == "pause" then
-        S.paused = not S.paused
-        say(S.paused and t("msg_pause") or t("msg_resume"))
-    elseif action == "summon" then
-        if S.phase == "idle" then startCycle() end
+    if action == "toggle" then
+        S.enabled = not S.enabled
+        if S.enabled then
+            if S.phase == "error" then setPhase("idle") end
+            say(t("msg_run_on"))
+        else
+            ritualOff()
+            cleanupOff()
+            say(t("msg_run_off"))
+        end
     elseif action == "rescan" then
         say(string.format(t("msg_scan"), scan()))
     elseif action == "diag" then
@@ -1688,8 +1696,7 @@ local function onEvent(name, address, arg1, arg2, arg3)
         end
 
         -- 空格：char 是 " "（码点 32），有些版本只看键码 57
-        if char == " " or code == 57 then doAction("pause")
-        elseif char == "f" or char == "F" then doAction("summon")
+        if char == " " or code == 57 then doAction("toggle")
         elseif char == "r" or char == "R" then doAction("rescan")
         elseif char == "d" or char == "D" then doAction("diag")
         elseif char == "s" or char == "S" then doAction("settings")
@@ -1757,10 +1764,12 @@ local function main()
     -- 祭品表加载情况必须报出来：表空了会把整箱东西都当"非白名单"丢掉
     if S.offeringBroken then
         say(t("msg_offerings_missing"))
-        S.paused = true
     else
         say(string.format(t("msg_offerings_ok"), S.offeringCount or 0))
     end
+
+    -- 不自动开始：等玩家按空格 / 点「启动」
+    say(t("msg_run_idle"))
 
     -- 没配「投料输出」时提醒一次：如果投料口只是个箱子，仪式不会消耗里面的东西
     if S.transposer and S.cfg.side_feed ~= nil and S.cfg.side_feed_signal == nil then
@@ -1787,7 +1796,7 @@ local function main()
 
         local stamp = now()
         if stamp >= nextState then
-            if not S.paused and S.phase ~= "error" then
+            if S.enabled and S.phase ~= "error" then
                 local ok, err = pcall(step)
                 if not ok then
                     say("状态机出错: " .. tostring(err))
