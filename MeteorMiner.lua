@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.6-gui"
+local VERSION = "v0.6.2-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -1114,9 +1114,10 @@ local function editKey(code, char)
 end
 
 local function settingsComponent()
-    -- 卡片：上下边框 + 字段区 + 一行提示
-    local box = cardRect(math.min(W - 4, 62), math.min(#FIELDS + 4, H - 2))
-    if not box or box.w < 28 or box.h < 7 then return nil end
+    -- 卡片：上下边框 + 字段区 + 一行提示。宽度按「标签列 + 值列」算，别拉太宽，
+    -- 否则标签在左、值甩到最右边，中间一大片空白很难看
+    local box = cardRect(math.min(W - 4, 36), math.min(#FIELDS + 2, H - 2))
+    if not box or box.w < 30 or box.h < 6 then return nil end
 
     local function fingerprint()
         local parts = { tostring(S.cfg.lang), tostring(box.w), tostring(box.h),
@@ -1132,12 +1133,12 @@ local function settingsComponent()
 
         local x = box.x + 2
         local width = box.w - 4
-        -- 标签列固定宽度，值右对齐，看起来才不会一坨一坨的
-        local labelW = clamp(math.floor(width * 0.52), 12, 24)
-        local valueW = width - labelW
+        -- 标签列 + 值列紧挨着，值在值列里右对齐（值列不占满，免得中间一大片空白）
+        local labelW = clamp(math.floor(width * 0.62), 16, 20)
+        local valueW = math.min(12, math.max(6, width - labelW))
 
-        -- 字段区：上下边框之间，最后一行留给提示
-        local rows = math.max(1, box.h - 3)
+        -- 字段区：上下边框之间
+        local rows = math.max(1, box.h - 2)
         local first = clamp(S.sfield - rows + 1, 1, math.max(1, #FIELDS - rows + 1))
 
         local y = box.y + 1
@@ -1172,8 +1173,10 @@ local function settingsComponent()
             end
         end
 
-        -- 提示单独占一行，压在边框上会看着像坏了
-        painter:text(box.x + 2, box.y + box.h - 2, t("set_hint"), "muted", "surface", box.w - 4)
+        -- 提示放到屏幕最下面一行，卡片本身保持紧凑
+        local hint = t("set_hint")
+        local hintX = math.max(1, math.floor((W - painter:measure(hint)) / 2) + 1)
+        painter:text(hintX, H, hint, "muted", "canvas", W - hintX + 1)
     end
 
     return { key = "settings", rect = box, fingerprint = fingerprint, draw = draw }
