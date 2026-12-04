@@ -117,6 +117,22 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 
 每次尝试都会打印通道名和耗时（`[直连] 试 tst-meteor/master … 失败（8.1 秒）`），所以不会看起来像卡死。
 
+下载成功后会直接告诉你**装的是哪个版本**（以及原来是什么版本）：
+
+```
+== MeteorMiner 安装器 ==
+用户 walksQAQ，通道：直连 → jsDelivr → ghproxy
+下载 MeteorMiner.lua：
+  [直连] 试 tst-meteor/master … 成功（1.2 秒，55530 字节）
+  来源 https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/MeteorMiner.lua
+  版本 v0.18.1-gui（原来是 v0.17-gui）
+下载 offerings.lua：
+  [直连] 直接命中（6448 字节）
+  来源 https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/offerings.lua
+  祭品表 55 条
+完成，已安装 v0.18.1-gui。运行：MeteorMiner
+```
+
 其他参数：
 
 | 参数 | 作用 |

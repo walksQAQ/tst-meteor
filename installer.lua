@@ -231,11 +231,42 @@ local function install(name, body)
     return true
 end
 
+--- 读本地文件开头的版本号（用于显示「原来是哪个版本」）
+local function localVersion(name)
+    local file = io.open("/home/" .. name, "r")
+    if not file then return nil end
+    local head = file:read(4096) or ""
+    file:close()
+    return head:match('VERSION%s*=%s*"([^"]+)"')
+end
+
+--- 从下载内容里认出这是什么版本 / 有多少条祭品
+local function describe(name, body)
+    if name == "MeteorMiner.lua" then
+        local version = body:match('VERSION%s*=%s*"([^"]+)"')
+        if not version then return nil end
+        local old = localVersion(name)
+        if old and old ~= version then
+            return string.format("版本 %s（原来是 %s）", version, old)
+        elseif old then
+            return string.format("版本 %s（已是最新）", version)
+        end
+        return string.format("版本 %s", version)
+    elseif name == "offerings.lua" then
+        local _, entries = body:gsub('%["[^"]+"%]%s*=%s*{', "")
+        if entries > 0 then return string.format("祭品表 %d 条", entries) end
+        return nil
+    end
+    return nil
+end
+
 local function main()
     print("== MeteorMiner 安装器 ==")
     local names = {}
     for _, index in ipairs(channelOrder()) do names[#names + 1] = TEMPLATES[index].name end
     print(string.format("用户 %s，通道：%s", USER, table.concat(names, " → ")))
+
+    local installedVersion
 
     for _, name in ipairs(FILES) do
         print("下载 " .. name .. "：")
@@ -254,6 +285,13 @@ local function main()
 
         print("  来源 " .. url)
 
+        -- 下载完先亮出版本，装之前就知道要装的是什么
+        local description = describe(name, body)
+        if description then print("  " .. description) end
+        if name == "MeteorMiner.lua" then
+            installedVersion = body:match('VERSION%s*=%s*"([^"]+)"') or installedVersion
+        end
+
         local ok, err = pcall(install, name, body)
         if not ok then
             print("安装失败：" .. tostring(err))
@@ -261,7 +299,11 @@ local function main()
         end
     end
 
-    print("完成。运行：MeteorMiner")
+    if installedVersion then
+        print(string.format("完成，已安装 %s。运行：MeteorMiner", installedVersion))
+    else
+        print("完成。运行：MeteorMiner")
+    end
     if RUN_AFTER then
         os.execute("MeteorMiner")
     end
