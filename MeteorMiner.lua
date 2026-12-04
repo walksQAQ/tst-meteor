@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.16-gui"
+local VERSION = "v0.16.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -960,6 +960,15 @@ local function lpNeeded(item)
     return costOf(item) + activationCost() + (tonumber(S.cfg.lp_margin) or 0)
 end
 
+--- wiki 原版脚本的兼容做法：只要 `需求 <= 当前 + 100` 就放行。
+--- 这个 100 LP 的宽容度正好让「祭品需求 10亿+1、宝珠上限 10亿」这种差 1 点的情况能通过。
+local LP_TOLERANCE = 100
+
+local function lpEnough(lp, item)
+    if not lp then return false end
+    return lp + LP_TOLERANCE >= lpNeeded(item)
+end
+
 --- 创造类宝珠（阿蒙克）上限 10 亿，读数永远等于上限；
 --- 只有「读数封顶 + 接近 10 亿」才当成创造宝珠，普通宝珠攒不动就是真的不够
 local function orbCapped(lp)
@@ -995,7 +1004,7 @@ local function startCycle(item, force)
             setPhase("no_lp")
             return false
         end
-    elseif lp < lpNeeded(item) and not orbCapped(lp) then
+    elseif not lpEnough(lp, item) and not orbCapped(lp) then
         S.lpShort = true
         say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(costOf(item)),
             fmt(activationCost()), fmt(lp)))
@@ -1005,7 +1014,7 @@ local function startCycle(item, force)
 
     -- LP 读数一直不动（创造类宝珠读出来永远封顶），需求又比它大：
     -- 这种情况下「攒够」永远等不到，直接按现有量尝试，失败也没别的办法
-    if not force and lp and lp < lpNeeded(item) and orbCapped(lp) then
+    if not force and lp and not lpEnough(lp, item) and orbCapped(lp) then
         say(string.format(t("msg_pinned"), compact(lp), compact(lpNeeded(item))))
     end
 
@@ -1223,7 +1232,7 @@ local function step()
     end
 
     -- 创造宝珠读数永远封顶：这种情况等不到「攒够」，直接放行让 startCycle 决定
-    if lp and lp < lpNeeded(item) and not orbCapped(lp) then
+    if lp and not lpEnough(lp, item) and not orbCapped(lp) then
         -- 读数已经贴着 10 亿上限、但还没攒够 3 次确认：先别喊不足，免得创造宝珠开机时误报一次
         if (tonumber(lp) or 0) >= 900000000 and (S.lpSame or 0) < 3 then return end
         S.lpShort = true
