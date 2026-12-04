@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.5.1-gui"
+local VERSION = "v0.5.2-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -76,7 +76,7 @@ local DICT = {
         p_log = "运行日志",
         p_actions = "操作",
         p_settings = "设置（改完自动存盘）",
-        set_hint = "↑↓ 选择 · ←→ 调整 · 回车 输入 · X 关闭",
+        set_hint = "↑↓ 选择 · ←→ 调整 · 方向可直按 d/u/n/s/w/e · 回车 输入 · X 关闭",
         on = "开",
         off = "关",
         lbl_phase = "阶段",
@@ -142,7 +142,7 @@ local DICT = {
         p_log = "Log",
         p_actions = "Actions",
         p_settings = "Settings (saved on change)",
-        set_hint = "up/down select - left/right adjust - enter type - X close",
+        set_hint = "up/down select - left/right adjust - type d/u/n/s/w/e for sides - enter types - X close",
         on = "on",
         off = "off",
         lbl_phase = "phase",
@@ -949,17 +949,22 @@ end
 --=============================================================================
 -- 设置页
 --=============================================================================
-local SIDE_NAMES = { [0] = "n", [1] = "u", [2] = "n?", [3] = "s", [4] = "w", [5] = "e" }
+local SIDE_LABELS = {
+    [sides.down] = "d", [sides.up] = "u", [sides.north] = "n",
+    [sides.south] = "s", [sides.west] = "w", [sides.east] = "e",
+}
 
 --- 方向在界面上显示成字母
 local function sideLabel(value)
     if value == nil then return "-" end
-    local names = { [sides.down] = "d", [sides.up] = "u", [sides.north] = "n",
-                    [sides.south] = "s", [sides.west] = "w", [sides.east] = "e" }
-    return names[value] or tostring(value)
+    return SIDE_LABELS[value] or tostring(value)
 end
 
-local SIDE_CYCLE = { nil, sides.down, sides.up, sides.north, sides.south, sides.west, sides.east }
+-- 方向循环表：SIDE_NONE 表示「未接」，其余是 sides 的值。
+-- 必须是稠密数组（不能有 nil 洞），否则 ipairs / # 会在洞里停住；
+-- 也不能拿 0 当「未接」—— sides.down 就是 0，会撞车。
+local SIDE_NONE = "none"
+local SIDE_CYCLE = { SIDE_NONE, sides.down, sides.up, sides.north, sides.south, sides.west, sides.east }
 
 local FIELDS = {
     { key = "side_ritual",      label = { "红石·仪式方向", "redstone: ritual" }, kind = "side" },
@@ -1004,13 +1009,16 @@ local function adjustField(delta)
     if not field then return end
 
     if field.kind == "side" then
-        local current = S.cfg[field.key]
+        -- 注意：这里用的是「稠密数组 + 0 表示未接」，不能放 nil ——
+        -- 数组里有 nil 时 ipairs / # 都会在洞里停下，之前就是因此只能切到相邻一个值
+        local current = S.cfg[field.key] or SIDE_NONE
         local index = 1
-        for i, candidate in ipairs(SIDE_CYCLE) do
-            if candidate == current then index = i break end
+        for i = 1, #SIDE_CYCLE do
+            if SIDE_CYCLE[i] == current then index = i break end
         end
         index = ((index - 1 + delta) % #SIDE_CYCLE) + 1
-        S.cfg[field.key] = SIDE_CYCLE[index]
+        local value = SIDE_CYCLE[index]
+        S.cfg[field.key] = (value == SIDE_NONE) and nil or value
     elseif field.kind == "bool" then
         S.cfg[field.key] = not S.cfg[field.key]
     elseif field.kind == "lang" then
@@ -1434,6 +1442,27 @@ local function settingsKey(code, char)
             editKey(code, char)
         end
         return true
+    end
+
+    -- 方向项：直接敲字母就设成那一面，不用一圈圈转；"-" 清空
+    local field = FIELDS[S.sfield]
+    if field and field.kind == "side" and char then
+        local map = {
+            d = sides.down, u = sides.up, n = sides.north,
+            s = sides.south, w = sides.west, e = sides.east,
+        }
+        local lower = char:lower()
+        if map[lower] then
+            S.cfg[field.key] = map[lower]
+            saveConfig()
+            S.dirty = true
+            return true
+        elseif char == "-" then
+            S.cfg[field.key] = nil
+            saveConfig()
+            S.dirty = true
+            return true
+        end
     end
 
     if code == 200 then                    -- ↑
