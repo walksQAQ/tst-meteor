@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.8.3-gui"
+local VERSION = "v0.9-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -140,7 +140,7 @@ local DICT = {
         msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R",
         msg_nored = "没有红石 IO 端口：仪式没法启动",
         msg_notrans = "没有转运器：祭品塞不进去",
-        msg_feed_hint = "提示：投料装置得能把祭品倒在「主仪式石上方一格」。花格箱 / 投掷器这类会自动倒出来的，记得在「投料输出」里指到触发它的红石口；纯箱子不会倒东西",
+        msg_feed_hint = "提示：投料装置得能把祭品倒在「主仪式石上方一格」。花格箱 / 投掷器这类会自动倒出来的都行；纯箱子不会倒东西",
         msg_noitem = "祭品缓存箱是空的，等待中",
         msg_noorb = "宝珠箱里没有宝珠，读不到 LP",
         msg_black = "非白名单祭品 %s（%s），丢进垃圾箱",
@@ -218,7 +218,7 @@ local DICT = {
         msg_nominer = "no meteor miner found: attach an adapter, then press R",
         msg_nored = "no redstone port: the ritual cannot be started",
         msg_notrans = "no transposer: cannot feed offerings",
-        msg_feed_hint = "note: the feeder must be able to DROP the offering above the master ritual stone (one block above). Crates/droppers work - just point the feed pulse side at the redstone that triggers them; a plain chest never drops anything",
+        msg_feed_hint = "note: the feeder must be able to DROP the offering above the master ritual stone (one block above). Crates/droppers work; a plain chest never drops anything",
         msg_noitem = "offering cache is empty",
         msg_noorb = "no orb in the orb chest, LP unknown",
         msg_black = "offering %s (%s) is not whitelisted, sent to trash",
@@ -232,7 +232,7 @@ local DICT = {
         msg_feed_is_source = "feed and cache point at the same side: nothing can move",
         msg_landed = "meteor landed, waiting for the miner",
         msg_summon_ok = "offering consumed (LP -%s), the meteor is falling",
-        msg_summon_fail = "LP unchanged = the offering was not consumed: check that the feeder actually dropped it above the ritual stone (a crate needs the redstone pulse) and that the feed pulse side is wired. Press space to restart",
+        msg_summon_fail = "LP unchanged = the offering was not consumed: check that the feeder actually dropped it above the ritual stone (a crate needs a redstone pulse). Press space to restart",
         msg_started = "miner started",
         msg_done = "meteor cleared (%s)",
         msg_retry = "miner did not start in %ds, re-summoning (#%d)",
@@ -476,8 +476,6 @@ local painter = Painter.new(gpu, THEME)
 local DEFAULTS = {
     lang = "zh",
     side_ritual = sides.south,
-    side_feed_signal = nil,      -- 可选：投掷器红石信号（激活仪式前把祭品弹到石头上方）
-    side_cleanup = nil,
     side_item_in = sides.up,
     side_feed = sides.down,
     side_trash = sides.north,
@@ -797,19 +795,6 @@ local function feedOffering(item)
     return true
 end
 
---- 投掷器的红石信号（可选）：仪式激活前把它弹出去
-local function feederOn()
-    if S.redstone and S.cfg.side_feed_signal ~= nil then
-        pcall(S.redstone.setOutput, S.cfg.side_feed_signal, 15)
-    end
-end
-
-local function feederOff()
-    if S.redstone and S.cfg.side_feed_signal ~= nil then
-        pcall(S.redstone.setOutput, S.cfg.side_feed_signal, 0)
-    end
-end
-
 local function ritualOn()
     if not S.redstone or S.cfg.side_ritual == nil then return false end
     return pcall(S.redstone.setOutput, S.cfg.side_ritual, 15)
@@ -818,19 +803,6 @@ end
 local function ritualOff()
     if S.redstone and S.cfg.side_ritual ~= nil then
         pcall(S.redstone.setOutput, S.cfg.side_ritual, 0)
-    end
-    feederOff()
-end
-
-local function cleanupOn()
-    if S.redstone and S.cfg.side_cleanup ~= nil then
-        pcall(S.redstone.setOutput, S.cfg.side_cleanup, 15)
-    end
-end
-
-local function cleanupOff()
-    if S.redstone and S.cfg.side_cleanup ~= nil then
-        pcall(S.redstone.setOutput, S.cfg.side_cleanup, 0)
     end
 end
 
@@ -898,8 +870,7 @@ local function startCycle(item)
     end
 
     S.offering = item
-    feederOn()          -- 先把投掷器弹出去（没配就跳过）
-    ritualOn()          -- 再激活仪式
+    ritualOn()          -- 激活仪式（投料装置如果和仪式同一路红石，也会一起被触发）
     say(string.format(t("msg_feed"), item.label, sideLabel(S.cfg.side_feed)))
     S.cycle = S.cycle + 1
     say(string.format(t("msg_cycle"), S.cycle))
@@ -971,7 +942,6 @@ local function step()
             else
                 say(t("msg_giveup"))
                 S.retries = 0
-                cleanupOn()
                 setPhase("error")
             end
         end
@@ -989,7 +959,6 @@ local function step()
             local spent = now() - S.started
             S.lastDuration = spent
             S.waitingCount = 0
-            cleanupOff()
             say(string.format(t("msg_done"), clock(spent)))
             setPhase("idle")
             return
@@ -1090,8 +1059,6 @@ local SIDE_CYCLE = { SIDE_NONE, sides.down, sides.up, sides.north, sides.south, 
 local FIELDS = {
     { kind = "header", label = { "红石 IO", "Redstone IO" } },
     { key = "side_ritual",      label = { "仪式输出", "ritual out" }, kind = "side" },
-    { key = "side_feed_signal", label = { "投料输出", "feed pulse" }, kind = "side" },
-    { key = "side_cleanup",     label = { "清理输出", "cleanup out" }, kind = "side" },
 
     { kind = "header", label = { "转运器", "Transposer" } },
     { key = "side_item_in",     label = { "祭品缓存", "offering cache" }, kind = "side" },
@@ -1588,8 +1555,8 @@ local function dumpDiag()
     lines[#lines + 1] = string.format("probe: mining=%s waiting=%s active=%s prog=%s max=%s",
         tostring(probeInfo.mining), tostring(probeInfo.waiting),
         tostring(probeInfo.active), tostring(probeInfo.prog), tostring(probeInfo.maxp))
-    lines[#lines + 1] = string.format("side: ritual=%s feed=%s feedSignal=%s trash=%s orb=%s cache=%s",
-        tostring(S.cfg.side_ritual), tostring(S.cfg.side_feed), tostring(S.cfg.side_feed_signal),
+    lines[#lines + 1] = string.format("side: ritual=%s feed=%s trash=%s orb=%s cache=%s",
+        tostring(S.cfg.side_ritual), tostring(S.cfg.side_feed),
         tostring(S.cfg.side_trash), tostring(S.cfg.side_orb), tostring(S.cfg.side_item_in))
     pcall(function()
         local file = assert(io.open(DIAG_PATH, "w"))
@@ -1619,7 +1586,6 @@ local function doAction(action)
             say(t("msg_run_on"))
         else
             ritualOff()
-            cleanupOff()
             say(t("msg_run_off"))
         end
     elseif action == "rescan" then
@@ -1741,7 +1707,6 @@ end
 --- 退出时把屏幕和配色还给终端：不然 shell 提示符会顶着一屏深色底
 local function cleanup()
     ritualOff()
-    cleanupOff()
     if not S.cfg.keep_miner_on then setMinersAllowed(false) end
 
     pcall(function()
@@ -1787,11 +1752,6 @@ local function main()
 
     -- 不自动开始：等玩家按空格 / 点「启动」
     say(t("msg_run_idle"))
-
-    -- 没配「投料输出」时提醒一次：如果投料口只是个箱子，仪式不会消耗里面的东西
-    if S.transposer and S.cfg.side_feed ~= nil and S.cfg.side_feed_signal == nil then
-        say(t("msg_feed_hint"))
-    end
 
     local nextState = 0
     local nextDraw = 0
