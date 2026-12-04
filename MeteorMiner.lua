@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.13.1-gui"
+local VERSION = "v0.14-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -164,6 +164,7 @@ local DICT = {
         msg_feed_is_source = "投料口和祭品缓存配成同一面了：东西出不去。改设置页里的「投料口」",
         msg_landed = "陨星已落下，等采矿机启动",
         msg_summon_ok = "祭品已被消耗（LP 扣了 %s），陨星正在落下",
+        msg_cost_fixed = "%s 的实测消耗是 %s（表里写 %s），已记下，以后按实测值判断 LP",
         msg_summon_fail = "LP 没变化 = 祭品没被吃掉：检查①投料装置有没有把东西倒在主仪式石上方一格（花格箱要收到红石才会倒）②「投料输出」有没有指到那路红石。改完按空格重新启动",
         msg_started = "采矿机开始工作",
         msg_run_on = "已启动：开始自动召唤陨星",
@@ -249,6 +250,7 @@ local DICT = {
         msg_feed_is_source = "feed and cache point at the same side: nothing can move",
         msg_landed = "meteor landed, waiting for the miner",
         msg_summon_ok = "offering consumed (LP -%s), the meteor is falling",
+        msg_cost_fixed = "measured cost for %s is %s (table says %s); saved, LP checks will use it",
         msg_summon_fail = "LP unchanged = the offering was not consumed: check that the feeder actually dropped it above the ritual stone (a crate needs a redstone pulse). Press space to restart",
         msg_started = "miner started",
         msg_done = "meteor cleared (%s)",
@@ -850,6 +852,8 @@ local function pickOffering()
     local item = {
         slot = slot, name = stack.name, label = stack.label or stack.name,
         type = info.type, lp = info.lp,
+        damage = stack.damage or 0,
+        key = stack.name .. ":" .. tostring(stack.damage or 0),
     }
     S.nextOffering = item          -- 还没投出去的那颗：界面用它算「本颗需求 / 余量」
     return item
@@ -894,8 +898,24 @@ local function setPhase(phase)
     S.dirty = true
 end
 
+--- 单颗实际消耗：优先用「真机测到的值」，没有才用祭品表里的标称值。
+--- 祭品表是人工整理的，个别催化物跟仪式里真实扣的数量对不上，测一次就能纠正。
+local function costOf(item)
+    if not item then return 0 end
+    local key = item.key or ((item.name or "?") .. ":" .. tostring(item.damage or 0))
+    local measured = S.cfg.costs and tonumber(S.cfg.costs[key])
+    if measured and measured > 0 then return measured end
+    return tonumber(item.lp) or 0
+end
+
+local function costMeasured(item)
+    if not item then return false end
+    local key = item.key or ((item.name or "?") .. ":" .. tostring(item.damage or 0))
+    return (S.cfg.costs and S.cfg.costs[key]) ~= nil
+end
+
 local function lpNeeded(item)
-    return (item and item.lp or 0) + (tonumber(S.cfg.lp_margin) or 0)
+    return costOf(item) + (tonumber(S.cfg.lp_margin) or 0)
 end
 
 --- 真正发起一轮：lp 检查在这里再兜一次底（绝不在 LP 不够时启动仪式）
@@ -995,9 +1015,20 @@ local function step()
             if lpNow and S.lpBeforeSummon then
                 spent = S.lpBeforeSummon - lpNow
             end
-            local cost = (S.offering and S.offering.lp) or 0
+            local cost = costOf(S.offering)
 
             if spent and cost > 0 and spent >= cost * 0.5 then
+                -- 真机测到的量跟表里不一样就记下来，下次直接用实测值判断 LP 够不够
+                if S.offering and math.abs(spent - (tonumber(S.offering.lp) or 0)) > (tonumber(S.offering.lp) or 0) * 0.1 then
+                    S.cfg.costs = S.cfg.costs or {}
+                    local key = S.offering.key or ((S.offering.name or "?") .. ":" .. tostring(S.offering.damage or 0))
+                    if not S.cfg.costs[key] or math.abs(S.cfg.costs[key] - spent) > spent * 0.05 then
+                        S.cfg.costs[key] = math.floor(spent)
+                        saveConfig()
+                        say(string.format(t("msg_cost_fixed"), S.offering.label,
+                            compact(spent), compact(S.offering.lp or 0)))
+                    end
+                end
                 say(string.format(t("msg_summon_ok"), compact(spent)))
                 setPhase("starting")
             elseif spent and cost > 0 then
@@ -1478,7 +1509,9 @@ local function statusComponent()
         local item = S.offering or S.nextOffering
 
         row(t("lbl_lp"), S.lp and compact(S.lp) or "-", "success")
-        row(t("lbl_need"), item and (compact(item.lp) .. " L") or "-", "muted")
+        local needText = item and (compact(costOf(item)) .. " L") or "-"
+        if item and costMeasured(item) then needText = needText .. "·实测" end
+        row(t("lbl_need"), needText, "muted")
 
         -- 余量 = 灵魂网络 −（祭品需求 + LP 余量）：付完这颗之后还剩多少，
         -- 顺便折算成「够几颗」，比一个孤零零的大数字直观
