@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.2-gui"
+local VERSION = "v0.3-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -81,6 +81,7 @@ local DICT = {
         lbl_lp = "灵魂网络",
         lbl_need = "本颗需求",
         lbl_margin = "余量",
+        lbl_lp_fill = "LP 进度",
         lbl_offer = "祭品",
         lbl_kind = "类型",
         lbl_cycle = "累计",
@@ -93,6 +94,8 @@ local DICT = {
         st_paused = "已暂停",
         st_error = "出错中断",
         st_none = "未配置",
+        st_lp_short = "LP 不足",
+        st_no_lp = "读不到 LP",
         kind_1 = "无矿石",
         kind_2 = "混合",
         kind_3 = "纯矿石",
@@ -116,7 +119,8 @@ local DICT = {
         msg_noitem = "祭品缓存箱是空的，等待中",
         msg_noorb = "宝珠箱里没有宝珠，读不到 LP",
         msg_black = "非白名单祭品，丢进垃圾箱",
-        msg_low = "LP 不足：需要 %s，当前 %s",
+        msg_low = "LP 不足：需要 %s，当前 %s（够之前不会启动仪式）",
+        msg_nolp_read = "读不到 LP：宝珠箱里没有宝珠，或者宝珠那面没接转运器",
         msg_feed = "投放祭品 %s，启动仪式",
         msg_landed = "陨星已落下，等采矿机启动",
         msg_started = "采矿机开始工作",
@@ -141,6 +145,7 @@ local DICT = {
         lbl_lp = "soul network",
         lbl_need = "cost",
         lbl_margin = "left",
+        lbl_lp_fill = "LP fill",
         lbl_offer = "offering",
         lbl_kind = "kind",
         lbl_cycle = "total",
@@ -153,6 +158,8 @@ local DICT = {
         st_paused = "paused",
         st_error = "error",
         st_none = "not configured",
+        st_lp_short = "not enough LP",
+        st_no_lp = "LP unknown",
         kind_1 = "no ore",
         kind_2 = "mixed",
         kind_3 = "pure ore",
@@ -176,7 +183,8 @@ local DICT = {
         msg_noitem = "offering cache is empty",
         msg_noorb = "no orb in the orb chest, LP unknown",
         msg_black = "offering not whitelisted, sending to trash",
-        msg_low = "not enough LP: need %s, have %s",
+        msg_low = "not enough LP: need %s, have %s (the ritual is not started)",
+        msg_nolp_read = "cannot read LP: no orb in the orb chest, or that side has no transposer",
         msg_feed = "fed %s, starting the ritual",
         msg_landed = "meteor landed, waiting for the miner",
         msg_started = "miner started",
@@ -418,6 +426,7 @@ local DEFAULTS = {
     mine_timeout = 3600,
     ritual_retry = 2,
     keep_miner_on = true,
+    require_lp = true,       -- 读不到 LP 就不启动（false = 盲跑，不推荐）
     poll = 0.5,
 }
 
@@ -495,7 +504,12 @@ local function allowed(info)
 end
 
 local function say(text)
-    S.logs[#S.logs + 1] = { at = now(), text = tostring(text) }
+    text = tostring(text)
+    -- 同样的消息 8 秒内只记一次，避免「LP 不足」把日志刷满
+    local last = S.logs[#S.logs]
+    if last and last.text == text and (now() - (last.at or 0)) < 8 then return end
+
+    S.logs[#S.logs + 1] = { at = now(), text = text }
     while #S.logs > S.logsMax do table.remove(S.logs, 1) end
     S.dirty = true
 end
@@ -604,14 +618,56 @@ local function firstSlot(side)
     return nil
 end
 
-local function readLP()
-    local side = S.cfg.side_orb
-    if not S.transposer or side == nil then return nil end
-    local _, stack = firstSlot(side)
-    if not stack then return nil end
-    local ok, lp = pcall(function() return stack.networkEssence end)
-    if ok and type(lp) == "number" then return lp end
+--- 从物品堆里读灵魂网络 LP（血魔法宝珠带 networkEssence）
+local function stackEssence(stack)
+    if type(stack) ~= "table" then return nil end
+    local ok, value = pcall(function() return stack.networkEssence end)
+    if ok and type(value) == "number" then return value end
     return nil
+end
+
+--- 在一堆面里找放宝珠的那一面（找到就记住，省得每次全扫）
+local ALL_SIDES = { sides.down, sides.up, sides.north, sides.south, sides.west, sides.east }
+
+local function rememberOrbSide(side)
+    if S.cfg.side_orb == side then return end
+    S.cfg.side_orb = side
+    saveConfig()
+    say(string.format("自动认到宝珠在 %s 面（已存进 cfg）", tostring(side)))
+end
+
+--- 读 LP：先看配置/记住的那一面，读不到就全扫一遍（10 秒最多扫一次）
+local function readLP()
+    if not S.transposer then return nil end
+
+    local side = S.cfg.side_orb
+    if side ~= nil then
+        local _, stack = firstSlot(side)
+        local lp = stackEssence(stack)
+        if lp then return lp end
+    end
+
+    if S.orbScannedAt and (now() - S.orbScannedAt) < 10 then return nil end
+    S.orbScannedAt = now()
+
+    local best
+    for _, candidate in ipairs(ALL_SIDES) do
+        if candidate ~= side then
+            local okSize, size = pcall(S.transposer.getInventorySize, candidate)
+            if okSize and size then
+                for slot = 1, math.min(size, 9) do
+                    local ok, stack = pcall(S.transposer.getStackInSlot, candidate, slot)
+                    local lp = ok and stackEssence(stack)
+                    if lp then
+                        if not best or lp > best then best = lp end
+                        rememberOrbSide(candidate)
+                    end
+                end
+            end
+        end
+    end
+
+    return best
 end
 
 local function pickOffering()
@@ -673,22 +729,37 @@ local function setPhase(phase)
     S.dirty = true
 end
 
-local function startCycle()
+local function lpNeeded(item)
+    return (item and item.lp or 0) + (tonumber(S.cfg.lp_margin) or 0)
+end
+
+--- 真正发起一轮：lp 检查在这里再兜一次底（绝不在 LP 不够时启动仪式）
+local function startCycle(item)
     if #S.miners == 0 then say(t("msg_nominer")) setPhase("error") return false end
     if not S.redstone then say(t("msg_nored")) setPhase("error") return false end
     if not S.transposer then say(t("msg_notrans")) setPhase("error") return false end
 
-    local item = pickOffering()
+    item = item or pickOffering()
     if not item then say(t("msg_noitem")) return false end
 
     local lp = readLP()
     S.lp = lp
-    if lp == nil then say(t("msg_noorb")) return false end
-    if lp < item.lp + (tonumber(S.cfg.lp_margin) or 0) then
-        say(string.format(t("msg_low"), fmt(item.lp), fmt(lp)))
+
+    if lp == nil then
+        S.lpShort = true
+        if S.cfg.require_lp ~= false then
+            say(t("msg_nolp_read"))
+            setPhase("no_lp")
+            return false
+        end
+    elseif lp < lpNeeded(item) then
+        S.lpShort = true
+        say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(lp)))
+        setPhase("waiting_lp")
         return false
     end
 
+    S.lpShort = nil
     if not feedOffering(item) then say(t("msg_noitem")) return false end
 
     S.offering = item
@@ -763,9 +834,38 @@ local function step()
         return
     end
 
-    if S.phase == "idle" and not S.paused then
-        startCycle()
+    -- 待机 / 等 LP：每 tick 重新评估，LP 一够就立刻开工
+    if S.paused then return end
+
+    local item = pickOffering()
+    if not item then
+        if S.phase ~= "idle" then setPhase("idle") end
+        return
     end
+
+    local lp = readLP()
+    S.lp = lp
+
+    if lp == nil and S.cfg.require_lp ~= false then
+        if S.phase ~= "no_lp" then
+            say(t("msg_nolp_read"))
+            setPhase("no_lp")
+        end
+        return
+    end
+
+    if lp and lp < lpNeeded(item) then
+        S.lpShort = true
+        if S.phase ~= "waiting_lp" then
+            say(string.format(t("msg_low"), fmt(lpNeeded(item)), fmt(lp)))
+            setPhase("waiting_lp")
+        end
+        return
+    end
+
+    S.lpShort = nil
+    if S.phase ~= "idle" then setPhase("idle") end
+    startCycle(item)
 end
 
 --=============================================================================
@@ -806,6 +906,7 @@ end
 local PHASE_KEY = {
     idle = "st_idle", landing = "st_landing", starting = "st_starting",
     mining = "st_mining", error = "st_error",
+    waiting_lp = "st_lp_short", no_lp = "st_no_lp",
 }
 
 local function phaseText()
@@ -813,6 +914,8 @@ local function phaseText()
     local key = PHASE_KEY[S.phase] or "st_idle"
     local role = (S.phase == "error") and "danger"
         or (S.phase == "mining") and "success"
+        or (S.phase == "waiting_lp") and "warning"
+        or (S.phase == "no_lp") and "danger"
         or (S.phase == "idle") and "muted" or "accent"
     return t(key), role
 end
@@ -888,6 +991,19 @@ local function statusComponent()
         local left = (S.lp and S.offering) and (S.lp - S.offering.lp) or nil
         row(t("lbl_margin"), left and ((left >= 0 and "+" or "") .. compact(left)) or "-",
             (left and left >= 0) and "success" or "muted")
+
+        -- LP 不够时把「攒到多少了」画出来，能看出还差多少
+        if S.lpShort and S.lp and S.offering then
+            local need = lpNeeded(S.offering)
+            local ratio = need > 0 and (S.lp / need) or 0
+            local barW = math.max(4, width - labelW)
+            local filled = math.floor(barW * clamp(ratio, 0, 1))
+            painter:text(x, y, t("lbl_lp_fill"), "warning", "surface", labelW)
+            painter:text(x + labelW, y,
+                string.rep("█", filled) .. string.rep("░", barW - filled),
+                "warning", "surface", barW)
+            y = y + 1
+        end
 
         row(t("lbl_offer"), S.offering and S.offering.label or "-", "accent")
 
