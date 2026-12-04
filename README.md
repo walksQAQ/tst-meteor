@@ -103,9 +103,25 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 
 ### 连不上 GitHub 怎么办
 
-直连 `raw.githubusercontent.com` 在国内经常超时。**安装器自己会换通道**：直连 → jsDelivr → ghproxy → gitmirror → 旧镜像，哪条通了用哪条（会打印用的是哪条）。
+直连 `raw.githubusercontent.com` 在国内经常超时。**安装器自己会换通道**，默认只试 3 条（每条最多 2 个仓库组合，超时立刻换下一条）：
 
-但如果连安装器本身都下不下来，先用下面任意一条命令把它抓下来（只此一次，之后安装器自己会处理）：
+```
+直连 raw.githubusercontent.com  →  jsDelivr  →  ghproxy
+```
+
+每次尝试都会打印通道名和耗时（`[直连] 试 tst-meteor/master … 失败（8.1 秒）`），所以不会看起来像卡死。
+
+其他参数：
+
+| 参数 | 作用 |
+|---|---|
+| `--mirror` | 跳过直连，从 jsDelivr 开始 |
+| `--channel=ghproxy` | 只走指定的那一条（`direct` / `jsdelivr` / `ghproxy`） |
+| `--all` | 连慢通道（gitmirror / 旧镜像）也试 |
+| `--dry` | 只下载校验，不写文件 |
+| `--run` | 装完直接启动 |
+
+如果连安装器本身都下不下来，先用下面任意一条把它抓下来（只此一次，之后安装器自己会处理）：
 
 ```lua
 -- jsDelivr（CDN，一般能通）
@@ -182,6 +198,7 @@ wget https://ghproxy.net/https://raw.githubusercontent.com/walksQAQ/tst-meteor/m
 - 数字项按 `回车` 直接输入，**敲第一个数字就替换掉旧值**，`X` 取消
 - 方向显示成 `d/u/n/s/w/e`，`-` 表示没接
 - `X` 关闭（关闭时再存一次盘）
+- 退出程序时会把屏幕和颜色还给终端，shell 不会顶着一屏深色底
 
 ## 六、键位
 
