@@ -6,17 +6,21 @@
 --   /home/installer.lua
 --
 -- 参数：
---   --run       装完直接运行
---   --dry       只下载和校验，不覆盖
---   --mirror    直接从镜像开始试
+--   --run           装完直接运行
+--   --dry           只下载和校验，不覆盖
+--   --mirror        从镜像开始试（跳过直连）
+--   --all           连慢通道一起试（gitmirror / 旧镜像）
+--   --channel=名字   直接走指定通道：direct | jsdelivr | ghproxy
 --
--- 下载通道会**自动挨个试**：直连 → jsDelivr → ghproxy → gitmirror → 旧镜像
--- 某个通道连不上（超时）就整体换下一个，402 之类的错误则换仓库组合。
+-- 默认只试 3 条通道（直连 / jsDelivr / ghproxy），每条最多试 2 个仓库组合，
+-- 超时立刻换下一条 —— 正常情况下最多等一次超时。
 --=============================================================================
+
+local computer = require("computer")
 
 local USER = "walksQAQ"
 
--- 依次尝试这些「仓库 + 分支」组合
+-- 仓库 + 分支组合（只试前两个，除非 --all）
 local CANDIDATES = {
     { repo = "tst-meteor", branch = "master" },
     { repo = "tst-meteor", branch = "main" },
@@ -26,11 +30,11 @@ local CANDIDATES = {
 
 -- 下载通道（%s = 用户、仓库、分支、文件名）
 local TEMPLATES = {
-    { name = "直连",     url = "https://raw.githubusercontent.com/%s/%s/%s/%s" },
-    { name = "jsDelivr", url = "https://cdn.jsdelivr.net/gh/%s/%s@%s/%s" },
-    { name = "ghproxy",  url = "https://ghproxy.net/https://raw.githubusercontent.com/%s/%s/%s/%s" },
-    { name = "gitmirror", url = "https://raw.gitmirror.com/%s/%s/%s/%s" },
-    { name = "旧镜像",   url = "https://github.xutongxin.me/https://raw.githubusercontent.com/%s/%s/%s/%s" },
+    { id = "direct",   name = "直连",     url = "https://raw.githubusercontent.com/%s/%s/%s/%s" },
+    { id = "jsdelivr", name = "jsDelivr", url = "https://cdn.jsdelivr.net/gh/%s/%s@%s/%s" },
+    { id = "ghproxy",  name = "ghproxy",  url = "https://ghproxy.net/https://raw.githubusercontent.com/%s/%s/%s/%s" },
+    { id = "gitmirror", name = "gitmirror", url = "https://raw.gitmirror.com/%s/%s/%s/%s", slow = true },
+    { id = "old",      name = "旧镜像",   url = "https://github.xutongxin.me/https://raw.githubusercontent.com/%s/%s/%s/%s", slow = true },
 }
 
 local FILES = { "MeteorMiner.lua", "offerings.lua" }
@@ -40,12 +44,20 @@ local function has(flag)
     for _, value in ipairs(args) do if value == flag then return true end end
     return false
 end
+local function valueOf(prefix)
+    for _, value in ipairs(args) do
+        if value:sub(1, #prefix + 1) == prefix .. "=" then return value:sub(#prefix + 2) end
+    end
+    return nil
+end
 
 local MIRROR_FIRST = has("--mirror")
 local DRY = has("--dry")
 local RUN_AFTER = has("--run")
+local TRY_ALL = has("--all")
+local ONLY_CHANNEL = valueOf("--channel")
 
-local RESOLVED    -- { template = i, candidate = j }
+local RESOLVED     -- { template = i, candidate = j }
 local failures = {}
 
 local function buildUrl(templateIndex, candidateIndex, name)
@@ -54,7 +66,27 @@ local function buildUrl(templateIndex, candidateIndex, name)
     return string.format(template.url, USER, candidate.repo, candidate.branch, name)
 end
 
---- 下载并校验；返回 tmp, size, 或者 nil, 原因, 类型("network"|"http"|"content")
+local function channelOrder()
+    local order = {}
+    for index, template in ipairs(TEMPLATES) do
+        local wanted = true
+        if ONLY_CHANNEL then
+            wanted = (template.id == ONLY_CHANNEL)
+        elseif template.slow and not TRY_ALL then
+            wanted = false
+        end
+        if wanted then order[#order + 1] = index end
+    end
+
+    -- --mirror：把直连挪到最后
+    if MIRROR_FIRST and not ONLY_CHANNEL and order[1] == 1 then
+        table.remove(order, 1)
+        order[#order + 1] = 1
+    end
+    return order
+end
+
+--- 下载并校验；返回 tmp, size 或者 nil, 原因, 类型("network"|"http"|"content")
 local function download(url, name)
     local tmp = "/tmp/" .. name
     os.remove(tmp)
@@ -93,7 +125,6 @@ local function download(url, name)
         return nil, message, kind
     end
 
-    -- 能编译才算下到了真文件（404 页面是一行文本）
     local chunk, compileErr = loadfile(tmp)
     if not chunk then
         local head = "?"
@@ -116,48 +147,51 @@ local function download(url, name)
     return tmp, size
 end
 
---- 下载某个文件，自动在「通道 × 仓库组合」里找一条能走通的路
+--- 下载某个文件：在「通道 × 仓库组合」里找一条能走通的路
 local function fetch(name)
-    -- 已经知道哪条路可用就直接用
     if RESOLVED then
         local url = buildUrl(RESOLVED.template, RESOLVED.candidate, name)
-        local tmp, info, kind = download(url, name)
-        if tmp then return tmp, info, url end
+        local tmp, info = download(url, name)
+        if tmp then
+            print(string.format("  [%s] 直接命中", TEMPLATES[RESOLVED.template].name))
+            return tmp, info, url
+        end
         failures[#failures + 1] = url .. " → " .. tostring(info)
         RESOLVED = nil
     end
 
-    local order = {}
-    if MIRROR_FIRST then
-        for index = 2, #TEMPLATES do order[#order + 1] = index end
-        order[#order + 1] = 1
-    else
-        for index = 1, #TEMPLATES do order[#order + 1] = index end
-    end
+    local maxCandidates = TRY_ALL and #CANDIDATES or 2
 
-    for _, templateIndex in ipairs(order) do
+    for _, templateIndex in ipairs(channelOrder()) do
+        local channel = TEMPLATES[templateIndex]
         local outletDead = false
 
-        for candidateIndex = 1, #CANDIDATES do
+        for candidateIndex = 1, maxCandidates do
             local url = buildUrl(templateIndex, candidateIndex, name)
+            io.write(string.format("  [%s] 试 %s/%s … ", channel.name,
+                CANDIDATES[candidateIndex].repo, CANDIDATES[candidateIndex].branch))
+
+            local started = computer.uptime()
             local tmp, info, kind = download(url, name)
+            local spent = computer.uptime() - started
 
             if tmp then
+                print(string.format("成功（%.1f 秒，%d 字节）", spent, info))
                 RESOLVED = { template = templateIndex, candidate = candidateIndex }
                 return tmp, info, url
             end
 
+            print(string.format("失败（%.1f 秒）", spent))
             failures[#failures + 1] = url .. " → " .. tostring(info)
 
             if kind == "network" then
-                -- 这个出口整个连不上，别再拿它试别的仓库
                 outletDead = true
                 break
             end
         end
 
         if outletDead then
-            print(string.format("  %s 连不上，换下一个通道", TEMPLATES[templateIndex].name))
+            print(string.format("  [%s] 连不上，换下一条通道", channel.name))
         end
     end
 
@@ -186,7 +220,6 @@ local function install(name, tmp)
     file:write(body)
     file:close()
 
-    -- 回读校验，防止写入被截断
     local check = assert(io.open(target, "rb"))
     local written = #check:read("*a")
     check:close()
@@ -198,25 +231,27 @@ end
 
 local function main()
     print("== MeteorMiner 安装器 ==")
-    print(string.format("用户 %s，共 %d 条下载通道", USER, #TEMPLATES))
+    local order = channelOrder()
+    local names = {}
+    for _, index in ipairs(order) do names[#names + 1] = TEMPLATES[index].name end
+    print(string.format("用户 %s，通道：%s", USER, table.concat(names, " → ")))
 
     for _, name in ipairs(FILES) do
-        io.write("下载 " .. name .. " … ")
+        print("下载 " .. name .. "：")
         local tmp, info, url = fetch(name)
 
         if not tmp then
-            print("失败")
-            print("试过这些地址：")
+            print("失败。试过这些地址：")
             for _, line in ipairs(info) do print("  " .. line) end
             print("")
-            print("常见原因：")
-            print("  · 仓库还是空的（没 push）→ 在电脑上执行 git push -u origin master")
-            print("  · 网络出不去 → 加 --mirror 再来一次")
+            print("怎么办：")
+            print("  · 先确认仓库有内容：git push -u origin master")
+            print("  · 网络出不去：/home/installer.lua --mirror")
+            print("  · 还是不行就手动指定通道：/home/installer.lua --channel=ghproxy")
             return
         end
 
-        print(string.format("OK（%d 字节）", info))
-        if url then print("  来源 " .. url) end
+        print("  来源 " .. url)
 
         local ok, err = pcall(install, name, tmp)
         if not ok then

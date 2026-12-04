@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.4.2-gui"
+local VERSION = "v0.5.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -257,6 +257,13 @@ end
 
 local Painter = {}
 Painter.__index = Painter
+
+-- 记下进来时终端的前景/背景色，退出时还原（否则 shell 会留一屏深色底）
+local ORIG_BG, ORIG_FG
+pcall(function()
+    ORIG_BG = gpu.getBackground()
+    ORIG_FG = gpu.getForeground()
+end)
 
 function Painter.new(gpu_, theme)
     return setmetatable({
@@ -1060,8 +1067,9 @@ local function editKey(code, char)
 end
 
 local function settingsComponent()
-    local box = cardRect(math.min(W - 4, 56), math.min(#FIELDS + 4, H - 2))
-    if not box or box.w < 28 or box.h < 6 then return nil end
+    -- 卡片：上下边框 + 字段区 + 一行提示
+    local box = cardRect(math.min(W - 4, 62), math.min(#FIELDS + 4, H - 2))
+    if not box or box.w < 28 or box.h < 7 then return nil end
 
     local function fingerprint()
         local parts = { tostring(S.cfg.lang), tostring(box.w), tostring(box.h),
@@ -1077,8 +1085,12 @@ local function settingsComponent()
 
         local x = box.x + 2
         local width = box.w - 4
-        local labelW = clamp(math.floor(width * 0.52), 12, 26)
-        local rows = box.h - 3
+        -- 标签列固定宽度，值右对齐，看起来才不会一坨一坨的
+        local labelW = clamp(math.floor(width * 0.52), 12, 24)
+        local valueW = width - labelW
+
+        -- 字段区：上下边框之间，最后一行留给提示
+        local rows = math.max(1, box.h - 3)
         local first = clamp(S.sfield - rows + 1, 1, math.max(1, #FIELDS - rows + 1))
 
         local y = box.y + 1
@@ -1098,14 +1110,13 @@ local function settingsComponent()
             else
                 value = fieldText(field)
             end
-            painter:text(x + labelW, y, value,
-                selected and (S.edit and "warning" or "accent") or "muted",
-                bg, width - labelW)
+            painter:textRight(x + labelW, y, valueW, value,
+                selected and (S.edit and "warning" or "accent") or "muted", bg)
             y = y + 1
         end
 
-        painter:textRight(box.x + 2, box.y + box.h - 1, box.w - 4,
-            " " .. t("set_hint") .. " ", "muted", "surface")
+        -- 提示单独占一行，压在边框上会看着像坏了
+        painter:text(box.x + 2, box.y + box.h - 2, t("set_hint"), "muted", "surface", box.w - 4)
     end
 
     return { key = "settings", rect = box, fingerprint = fingerprint, draw = draw }
@@ -1497,11 +1508,22 @@ end
 --=============================================================================
 -- 主循环
 --=============================================================================
+--- 退出时把屏幕和配色还给终端：不然 shell 提示符会顶着一屏深色底
 local function cleanup()
     ritualOff()
     cleanupOff()
     if not S.cfg.keep_miner_on then setMinersAllowed(false) end
-    pcall(function() painter:fill(rect(1, 1, W, H), "canvas") end)
+
+    pcall(function()
+        gpu.setBackground(ORIG_BG or 0x000000)
+        gpu.setForeground(ORIG_FG or 0xFFFFFF)
+        gpu.fill(1, 1, W, H, " ")
+    end)
+    pcall(function()
+        local term = require("term")
+        term.clear()
+        term.setCursor(1, 1)
+    end)
 end
 
 local function wizard()
