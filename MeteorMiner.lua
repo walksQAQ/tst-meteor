@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.6.4-gui"
+local VERSION = "v0.7-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -147,6 +147,8 @@ local DICT = {
         msg_feed_is_trash = "投料口和垃圾箱配成同一面了：祭品会被直接扔掉。改设置页里的「投料口」",
         msg_feed_is_source = "投料口和祭品缓存配成同一面了：东西出不去。改设置页里的「投料口」",
         msg_landed = "陨星已落下，等采矿机启动",
+        msg_summon_ok = "祭品已被消耗（LP 扣了 %s），陨星正在落下",
+        msg_summon_fail = "LP 没变化 = 祭品没被吃掉：多半没落到主仪式石上方。检查投料口是不是投掷器/漏斗（箱子不会掉东西），改完按 F 重试",
         msg_started = "采矿机开始工作",
         msg_done = "这颗采完了（用时 %s）",
         msg_retry = "采矿机没在 %d 秒内启动，重新召唤（第 %d 次）",
@@ -217,6 +219,8 @@ local DICT = {
         msg_feed_is_trash = "feed and trash point at the same side: offerings would be thrown away",
         msg_feed_is_source = "feed and cache point at the same side: nothing can move",
         msg_landed = "meteor landed, waiting for the miner",
+        msg_summon_ok = "offering consumed (LP -%s), the meteor is falling",
+        msg_summon_fail = "LP unchanged = offering was not consumed: it probably never landed on the ritual stone. Use a dropper (a chest never drops items), then press F",
         msg_started = "miner started",
         msg_done = "meteor cleared (%s)",
         msg_retry = "miner did not start in %ds, re-summoning (#%d)",
@@ -842,6 +846,7 @@ local function startCycle(item)
     end
 
     S.lpShort = nil
+    S.lpBeforeSummon = lp      -- 记下来，落地后用 LP 差值确认祭品有没有被吃
 
     -- 投料口和垃圾箱配成同一面 → 等于把祭品直接扔掉，必须拦住
     if S.cfg.side_feed ~= nil and S.cfg.side_feed == S.cfg.side_trash then
@@ -894,8 +899,27 @@ local function step()
     if S.phase == "landing" then
         if now() - S.phaseAt >= (tonumber(S.cfg.land_delay) or 12) then
             ritualOff()
-            say(t("msg_landed"))
-            setPhase("starting")
+
+            -- 用灵魂网络 LP 的变化确认「祭品真的被吃了」：
+            -- 召唤成功时仪式会扣掉催化物对应的 LP，没扣就是没吃到
+            local spent
+            local lpNow = readLP()
+            if lpNow and S.lpBeforeSummon then
+                spent = S.lpBeforeSummon - lpNow
+            end
+            local cost = (S.offering and S.offering.lp) or 0
+
+            if spent and cost > 0 and spent >= cost * 0.5 then
+                say(string.format(t("msg_summon_ok"), compact(spent)))
+                setPhase("starting")
+            elseif spent and cost > 0 then
+                say(t("msg_summon_fail"))
+                setPhase("error")
+            else
+                -- 读不到 LP 就退回原来那套：等采矿机自己动
+                say(t("msg_landed"))
+                setPhase("starting")
+            end
         end
         return
     end
