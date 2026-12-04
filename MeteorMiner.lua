@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.8-gui"
+local VERSION = "v0.8.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -99,6 +99,7 @@ local DICT = {
         off = "关",
         lbl_phase = "阶段",
         lbl_miner = "采矿机",
+        lbl_waiting = "等待陨星",
         lbl_prog = "进度",
         lbl_lp = "灵魂网络",
         lbl_need = "本颗需求",
@@ -179,6 +180,7 @@ local DICT = {
         off = "off",
         lbl_phase = "phase",
         lbl_miner = "miner",
+        lbl_waiting = "waiting for meteor",
         lbl_prog = "progress",
         lbl_lp = "soul network",
         lbl_need = "cost",
@@ -1373,14 +1375,22 @@ local function statusComponent()
 
         local probeInfo = S.probe or {}
         local ratio = (probeInfo.maxp or 0) > 0 and (probeInfo.prog / probeInfo.maxp) or 0
-        row(t("lbl_miner"), string.format("%d 台  %d%%", #S.miners, math.floor(ratio * 100)), "text")
 
-        -- 进度条：用方块字符画，网格里也看得见，颜色再叠一层
-        local barW = math.max(4, width - labelW)
-        local filled = math.floor(barW * clamp(ratio, 0, 1))
-        local barRole = (ratio >= 1) and "barOk" or (ratio > 0 and "barWarn" or "muted")
-        painter:text(x + labelW, y, string.rep("█", filled) .. string.rep("░", barW - filled),
-            barRole, "surface", barW)
+        -- 等待陨星时那 0..200 的进度是轮询周期，不是开采进度，别当成百分比显示
+        if probeInfo.waiting then
+            row(t("lbl_miner"), string.format("%d 台 · %s", #S.miners, t("lbl_waiting")), "muted")
+            painter:text(x + labelW, y, string.rep("·", math.max(4, width - labelW)),
+                "muted", "surface", width - labelW)
+        else
+            row(t("lbl_miner"), string.format("%d 台  %d%%", #S.miners, math.floor(ratio * 100)), "text")
+
+            -- 进度条：用方块字符画，网格里也看得见，颜色再叠一层
+            local barW = math.max(4, width - labelW)
+            local filled = math.floor(barW * clamp(ratio, 0, 1))
+            local barRole = (ratio >= 1) and "barOk" or (ratio > 0 and "barWarn" or "muted")
+            painter:text(x + labelW, y, string.rep("█", filled) .. string.rep("░", barW - filled),
+                barRole, "surface", barW)
+        end
         y = y + 1
 
         row(t("lbl_lp"), S.lp and compact(S.lp) or "-", "success")
