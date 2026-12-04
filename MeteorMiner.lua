@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.4.1-gui"
+local VERSION = "v0.4.2-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -1044,7 +1044,8 @@ end
 
 local function editKey(code, char)
     local text = S.edit.text
-    if code == 8 then
+    -- 退格：LWJGL 的 KEY_BACK 是 14，个别环境给 8
+    if code == 14 or code == 8 then
         S.edit.text = text:sub(1, -2)
         S.edit.fresh = false
     elseif char and char:match("^[%d%.]$") then
@@ -1413,7 +1414,7 @@ end
 --- 设置页的按键
 local function settingsKey(code, char)
     if S.edit then
-        if code == 28 then                 -- 回车
+        if code == 28 or code == 156 then   -- 回车 / 小键盘回车
             commitEdit()
         elseif char == "x" or char == "X" or code == 1 then
             S.edit = nil
@@ -1438,7 +1439,7 @@ local function settingsKey(code, char)
     elseif code == 205 then                -- →
         adjustField(1)
         return true
-    elseif code == 28 then                 -- 回车
+    elseif code == 28 or code == 156 then  -- 回车
         fieldEnter()
         return true
     elseif char == "x" or char == "X" or code == 1 then
@@ -1449,15 +1450,28 @@ local function settingsKey(code, char)
     return false
 end
 
+--- OC 的 key_down 信号是 (address, char, code, player)：
+--- 第二个参数是字符（数字码点或字符串），第三个才是键码。别弄反了。
+local function normalizeKey(charArg, codeArg)
+    local char = charArg
+    if type(char) == "number" then
+        char = (char > 0) and string.char(char) or nil
+    elseif type(char) ~= "string" or char == "" then
+        char = nil
+    end
+    return char, tonumber(codeArg) or 0
+end
+
 local function onEvent(name, address, arg1, arg2, arg3)
     if name == "key_down" then
-        local code, char = arg1, arg2
+        local char, code = normalizeKey(arg1, arg2)
         if S.page == "settings" then
             settingsKey(code, char)
             return
         end
 
-        if code == 32 or char == " " then doAction("pause")
+        -- 空格：char 是 " "（码点 32），有些版本只看键码 57
+        if char == " " or code == 57 then doAction("pause")
         elseif char == "f" or char == "F" then doAction("summon")
         elseif char == "r" or char == "R" then doAction("rescan")
         elseif char == "d" or char == "D" then doAction("diag")
