@@ -12,15 +12,17 @@
 --   --all           连慢通道一起试（gitmirror / 旧镜像）
 --   --channel=名字   直接走指定通道：direct | jsdelivr | ghproxy
 --
--- 默认只试 3 条通道（直连 / jsDelivr / ghproxy），每条最多试 2 个仓库组合，
--- 超时立刻换下一条 —— 正常情况下最多等一次超时。
+-- 下载直接在内存里校验（load），不再落 /tmp 临时文件 ——
+-- 老写法「写临时文件 + loadfile 校验」遇到空文件也会编译通过，
+-- 结果报成「内容太短（0 字节）」，很难看出真正原因。
 --=============================================================================
 
 local computer = require("computer")
+local okFs, fs = pcall(require, "filesystem")
 
 local USER = "walksQAQ"
 
--- 仓库 + 分支组合（只试前两个，除非 --all）
+-- 仓库 + 分支组合（默认只试前两个，--all 才全试）
 local CANDIDATES = {
     { repo = "tst-meteor", branch = "master" },
     { repo = "tst-meteor", branch = "main" },
@@ -30,11 +32,11 @@ local CANDIDATES = {
 
 -- 下载通道（%s = 用户、仓库、分支、文件名）
 local TEMPLATES = {
-    { id = "direct",   name = "直连",     url = "https://raw.githubusercontent.com/%s/%s/%s/%s" },
-    { id = "jsdelivr", name = "jsDelivr", url = "https://cdn.jsdelivr.net/gh/%s/%s@%s/%s" },
-    { id = "ghproxy",  name = "ghproxy",  url = "https://ghproxy.net/https://raw.githubusercontent.com/%s/%s/%s/%s" },
+    { id = "direct",    name = "直连",      url = "https://raw.githubusercontent.com/%s/%s/%s/%s" },
+    { id = "jsdelivr",  name = "jsDelivr",  url = "https://cdn.jsdelivr.net/gh/%s/%s@%s/%s" },
+    { id = "ghproxy",   name = "ghproxy",   url = "https://ghproxy.net/https://raw.githubusercontent.com/%s/%s/%s/%s" },
     { id = "gitmirror", name = "gitmirror", url = "https://raw.gitmirror.com/%s/%s/%s/%s", slow = true },
-    { id = "old",      name = "旧镜像",   url = "https://github.xutongxin.me/https://raw.githubusercontent.com/%s/%s/%s/%s", slow = true },
+    { id = "old",       name = "旧镜像",    url = "https://github.xutongxin.me/https://raw.githubusercontent.com/%s/%s/%s/%s", slow = true },
 }
 
 local FILES = { "MeteorMiner.lua", "offerings.lua" }
@@ -57,7 +59,7 @@ local RUN_AFTER = has("--run")
 local TRY_ALL = has("--all")
 local ONLY_CHANNEL = valueOf("--channel")
 
-local RESOLVED     -- { template = i, candidate = j }
+local RESOLVED
 local failures = {}
 
 local function buildUrl(templateIndex, candidateIndex, name)
@@ -77,8 +79,6 @@ local function channelOrder()
         end
         if wanted then order[#order + 1] = index end
     end
-
-    -- --mirror：把直连挪到最后
     if MIRROR_FIRST and not ONLY_CHANNEL and order[1] == 1 then
         table.remove(order, 1)
         order[#order + 1] = 1
@@ -86,75 +86,62 @@ local function channelOrder()
     return order
 end
 
---- 下载并校验；返回 tmp, size 或者 nil, 原因, 类型("network"|"http"|"content")
+--- 下载成字符串；返回 body 或 nil, 原因, 类型("network"|"http"|"content")
 local function download(url, name)
-    local tmp = "/tmp/" .. name
-    os.remove(tmp)
-
-    local ok, err = pcall(function()
+    local ok, body = pcall(function()
         local handle, message = require("internet").request(url)
         if not handle then error(message or "request failed") end
 
-        local chunks = {}
+        local chunks, total = {}, 0
         while true do
             local chunk, reason = handle.read()
             if not chunk then
                 if reason then error(reason) end
                 break
             end
-            chunks[#chunks + 1] = chunk
+            if #chunk > 0 then
+                chunks[#chunks + 1] = chunk
+                total = total + #chunk
+            end
         end
 
-        local body = table.concat(chunks)
-        if body == "" then error("空响应") end
-
-        local file = assert(io.open(tmp, "wb"))
-        file:write(body)
-        file:close()
+        if total == 0 then error("空响应") end
+        return table.concat(chunks)
     end)
 
     if not ok then
-        local message = tostring(err)
+        local message = tostring(body)
         local lower = message:lower()
         local kind = "http"
         if lower:find("timed out", 1, true) or lower:find("timeout", 1, true)
             or lower:find("connect", 1, true) or lower:find("refused", 1, true)
-            or lower:find("host", 1, true) or lower:find("resolve", 1, true) then
+            or lower:find("handshake", 1, true) or lower:find("host", 1, true)
+            or lower:find("resolve", 1, true) then
             kind = "network"
         end
         return nil, message, kind
     end
 
-    local chunk, compileErr = loadfile(tmp)
+    -- 内存里就校验：大小合理、能编译（404 页面编译不过）
+    if #body < 200 then
+        return nil, string.format("内容太短（%d 字节）", #body), "content"
+    end
+    local chunk, compileErr = (loadstring or load)(body, "=" .. name)
     if not chunk then
-        local head = "?"
-        pcall(function()
-            local file = assert(io.open(tmp, "r"))
-            head = (file:read("*a") or "?"):sub(1, 40)
-            file:close()
-        end)
-        return nil, "内容不是 Lua（" .. head:gsub("%s+", " ") .. "）", "content"
+        return nil, "不是有效的 Lua（多半是 404 页面）：" .. tostring(compileErr):sub(1, 60), "content"
     end
 
-    local size = 0
-    pcall(function()
-        local file = assert(io.open(tmp, "rb"))
-        size = #file:read("*a")
-        file:close()
-    end)
-    if size < 200 then return nil, "内容太短（" .. tostring(size) .. " 字节）", "content" end
-
-    return tmp, size
+    return body
 end
 
 --- 下载某个文件：在「通道 × 仓库组合」里找一条能走通的路
 local function fetch(name)
     if RESOLVED then
         local url = buildUrl(RESOLVED.template, RESOLVED.candidate, name)
-        local tmp, info = download(url, name)
-        if tmp then
-            print(string.format("  [%s] 直接命中", TEMPLATES[RESOLVED.template].name))
-            return tmp, info, url
+        local body, info = download(url, name)
+        if body then
+            print(string.format("  [%s] 直接命中（%d 字节）", TEMPLATES[RESOLVED.template].name, #body))
+            return body, url
         end
         failures[#failures + 1] = url .. " → " .. tostring(info)
         RESOLVED = nil
@@ -172,18 +159,17 @@ local function fetch(name)
                 CANDIDATES[candidateIndex].repo, CANDIDATES[candidateIndex].branch))
 
             local started = computer.uptime()
-            local tmp, info, kind = download(url, name)
+            local body, info, kind = download(url, name)
             local spent = computer.uptime() - started
 
-            if tmp then
-                print(string.format("成功（%.1f 秒，%d 字节）", spent, info))
+            if body then
+                print(string.format("成功（%.1f 秒，%d 字节）", spent, #body))
                 RESOLVED = { template = templateIndex, candidate = candidateIndex }
-                return tmp, info, url
+                return body, url
             end
 
             print(string.format("失败（%.1f 秒）", spent))
             failures[#failures + 1] = url .. " → " .. tostring(info)
-
             if kind == "network" then
                 outletDead = true
                 break
@@ -198,64 +184,79 @@ local function fetch(name)
     return nil, failures
 end
 
-local function install(name, tmp)
+local function install(name, body)
     local target = "/home/" .. name
 
     if DRY then
-        print(string.format("[dry] %s -> %s", tmp, target))
+        print(string.format("[dry] %d 字节 -> %s", #body, target))
         return true
     end
 
-    local okFs, fs = pcall(require, "filesystem")
-    if okFs and fs and fs.exists(target) then
+    -- 空间检查：OC 的盘很小，写不下时给个明白话
+    if okFs and fs and fs.spaceTotal then
+        local okSpace, total, used = pcall(function()
+            return fs.spaceTotal("/home"), fs.spaceUsed("/home")
+        end)
+        if okSpace and total and used then
+            local free = total - used
+            if #body > free then
+                error(string.format("磁盘空间不够：要 %d 字节，只剩 %d 字节", #body, free))
+            end
+        end
+    end
+
+    if okFs and fs and fs.exists and fs.exists(target) then
         pcall(function() os.remove(target .. ".bak") end)
         pcall(function() fs.copy(target, target .. ".bak") end)
     end
 
-    local source = assert(io.open(tmp, "rb"))
-    local body = source:read("*a")
-    source:close()
+    local file, openErr = io.open(target, "wb")
+    if not file then error("打不开 " .. target .. "：" .. tostring(openErr)) end
+    local okWrite, writeErr = pcall(function()
+        file:write(body)
+    end)
+    pcall(function() file:close() end)
+    if not okWrite then error("写入失败：" .. tostring(writeErr)) end
 
-    local file = assert(io.open(target, "wb"))
-    file:write(body)
-    file:close()
-
-    local check = assert(io.open(target, "rb"))
-    local written = #check:read("*a")
+    -- 回读校验
+    local check = io.open(target, "rb")
+    if not check then error("写完之后打不开 " .. target) end
+    local readBack = check:read("*a") or ""
     check:close()
-    if written ~= #body then
-        error(string.format("写入 %s 校验失败（%d != %d）", target, written, #body))
+
+    if #readBack ~= #body then
+        pcall(function() os.remove(target) end)
+        error(string.format("写入校验失败（%d / %d 字节），已回滚", #readBack, #body))
     end
     return true
 end
 
 local function main()
     print("== MeteorMiner 安装器 ==")
-    local order = channelOrder()
     local names = {}
-    for _, index in ipairs(order) do names[#names + 1] = TEMPLATES[index].name end
+    for _, index in ipairs(channelOrder()) do names[#names + 1] = TEMPLATES[index].name end
     print(string.format("用户 %s，通道：%s", USER, table.concat(names, " → ")))
 
     for _, name in ipairs(FILES) do
         print("下载 " .. name .. "：")
-        local tmp, info, url = fetch(name)
+        local body, url = fetch(name)
 
-        if not tmp then
+        if not body then
             print("失败。试过这些地址：")
-            for _, line in ipairs(info) do print("  " .. line) end
+            for _, line in ipairs(failures) do print("  " .. line) end
             print("")
             print("怎么办：")
-            print("  · 先确认仓库有内容：git push -u origin master")
-            print("  · 网络出不去：/home/installer.lua --mirror")
-            print("  · 还是不行就手动指定通道：/home/installer.lua --channel=ghproxy")
+            print("  · 仓库没内容 → git push -u origin master")
+            print("  · 网络出不去 → /home/installer.lua --mirror")
+            print("  · 指定通道   → /home/installer.lua --channel=ghproxy")
             return
         end
 
         print("  来源 " .. url)
 
-        local ok, err = pcall(install, name, tmp)
+        local ok, err = pcall(install, name, body)
         if not ok then
-            print("安装失败: " .. tostring(err))
+            print("安装失败：" .. tostring(err))
             return
         end
     end
