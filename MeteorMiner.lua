@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.18-gui"
+local VERSION = "v0.18.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -1015,6 +1015,7 @@ local function startCycle(item, force)
     local lp = readLP()
     S.lp = lp
 
+    -- LP 门槛保留：不够就不启动（这是明确要求，别删）
     if force then
         say(string.format(t("msg_force"), item.label))
         S.lpShort = nil
@@ -1256,6 +1257,7 @@ local function step()
     end
     local lp = S.lp
 
+    -- LP 门槛：不够就停在「LP 不足」等充能（明确要求，别改成放行）
     if lp == nil and S.cfg.require_lp ~= false then
         if S.phase ~= "no_lp" then
             say(t("msg_nolp_read"))
