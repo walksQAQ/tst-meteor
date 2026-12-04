@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.3-gui"
+local VERSION = "v0.4-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -75,6 +75,10 @@ local DICT = {
         p_state = "状态卡",
         p_log = "运行日志",
         p_actions = "操作",
+        p_settings = "设置（改完自动存盘）",
+        set_hint = "↑↓ 选择 · ←→ 调整 · 回车 输入 · X 关闭",
+        on = "开",
+        off = "关",
         lbl_phase = "阶段",
         lbl_miner = "采矿机",
         lbl_prog = "进度",
@@ -109,6 +113,7 @@ local DICT = {
         btn_rescan = "重扫",
         btn_diag = "诊断",
         btn_quit = "退出",
+        btn_settings = "设置",
         hint = "空格 暂停 · F 召唤 · R 重扫 · D 诊断 · Q 退出",
         hint_short = "空格/F/R/D/Q",
         msg_pause = "已暂停（空格继续）",
@@ -139,6 +144,10 @@ local DICT = {
         p_state = "Status",
         p_log = "Log",
         p_actions = "Actions",
+        p_settings = "Settings (saved on change)",
+        set_hint = "up/down select - left/right adjust - enter type - X close",
+        on = "on",
+        off = "off",
         lbl_phase = "phase",
         lbl_miner = "miner",
         lbl_prog = "progress",
@@ -173,6 +182,7 @@ local DICT = {
         btn_rescan = "Rescan",
         btn_diag = "Diag",
         btn_quit = "Quit",
+        btn_settings = "Setup",
         hint = "space pause - F summon - R rescan - D diag - Q quit",
         hint_short = "space/F/R/D/Q",
         msg_pause = "paused (space to resume)",
@@ -241,6 +251,15 @@ if not okGpu or not gpu then
     return
 end
 local W, H = gpu.getResolution()
+
+--- 居中卡片（要放在 W/H 之后，否则拿到的是 nil）
+local function cardRect(preferredW, preferredH)
+    local cw = math.min(W - 4, preferredW)
+    local chh = math.min(H - 2, preferredH)
+    local x = math.max(2, math.floor((W - cw) / 2) + 1)
+    local y = math.max(2, math.floor((H - chh) / 2) + 1)
+    return rect(x, y, cw, chh)
+end
 
 local Painter = {}
 Painter.__index = Painter
@@ -427,7 +446,10 @@ local DEFAULTS = {
     ritual_retry = 2,
     keep_miner_on = true,
     require_lp = true,       -- 读不到 LP 就不启动（false = 盲跑，不推荐）
-    poll = 0.5,
+    poll = 1.0,              -- 状态机节拍（秒）
+    probe_interval = 2.0,    -- 采矿机状态读取间隔（秒），落地/启动阶段自动加快
+    lp_interval = 3.0,       -- LP 读取间隔（秒）
+    ui_interval = 0.5,       -- 界面重绘间隔（秒）
 }
 
 S = {
@@ -449,6 +471,9 @@ S = {
     retries = 0,
     waitingCount = 0,
     probe = { prog = 0, maxp = 0 },
+    page = "main",          -- main | settings
+    sfield = 1,
+    edit = nil,
     dirty = true,
     running = true,
     barFilled = nil,
@@ -726,6 +751,8 @@ end
 local function setPhase(phase)
     S.phase = phase
     S.phaseAt = now()
+    -- 回到待机时，下一次立刻重新读 LP（别拿上一轮缓存的）
+    if phase == "idle" then S.lpAt = nil end
     S.dirty = true
 end
 
@@ -775,7 +802,20 @@ local function startCycle(item)
 end
 
 local function step()
-    S.probe = probe()
+    local stamp = now()
+
+    -- 采矿机状态不用每 tick 都读：按 probe_interval 来，
+    -- 落地/启动阶段要抢时间才加快到 0.5 秒
+    local interval = tonumber(S.cfg.probe_interval) or 2.0
+    if S.phase == "landing" or S.phase == "starting" then
+        interval = math.min(interval, 0.5)
+    elseif S.phase == "mining" then
+        interval = math.min(interval, 1.0)
+    end
+    if not S.probeAt or stamp - S.probeAt >= interval then
+        S.probe = probe()
+        S.probeAt = stamp
+    end
 
     if S.phase == "landing" then
         if now() - S.phaseAt >= (tonumber(S.cfg.land_delay) or 12) then
@@ -834,7 +874,7 @@ local function step()
         return
     end
 
-    -- 待机 / 等 LP：每 tick 重新评估，LP 一够就立刻开工
+    -- 待机 / 等 LP：定期重新评估（LP 一够就立刻开工）
     if S.paused then return end
 
     local item = pickOffering()
@@ -843,8 +883,13 @@ local function step()
         return
     end
 
-    local lp = readLP()
-    S.lp = lp
+    -- LP 也不用每 tick 读：按 lp_interval，刚回到待机时强制读一次
+    local lpGap = tonumber(S.cfg.lp_interval) or 3.0
+    if not S.lpAt or stamp - S.lpAt >= lpGap then
+        S.lp = readLP()
+        S.lpAt = stamp
+    end
+    local lp = S.lp
 
     if lp == nil and S.cfg.require_lp ~= false then
         if S.phase ~= "no_lp" then
@@ -903,8 +948,184 @@ end
 --=============================================================================
 -- 组件
 --=============================================================================
-local PHASE_KEY = {
-    idle = "st_idle", landing = "st_landing", starting = "st_starting",
+--=============================================================================
+-- 设置页
+--=============================================================================
+local SIDE_NAMES = { [0] = "n", [1] = "u", [2] = "n?", [3] = "s", [4] = "w", [5] = "e" }
+
+--- 方向在界面上显示成字母
+local function sideLabel(value)
+    if value == nil then return "-" end
+    local names = { [sides.down] = "d", [sides.up] = "u", [sides.north] = "n",
+                    [sides.south] = "s", [sides.west] = "w", [sides.east] = "e" }
+    return names[value] or tostring(value)
+end
+
+local SIDE_CYCLE = { nil, sides.down, sides.up, sides.north, sides.south, sides.west, sides.east }
+
+local FIELDS = {
+    { key = "side_ritual",      label = { "红石·仪式方向", "redstone: ritual" }, kind = "side" },
+    { key = "side_cleanup",     label = { "红石·清理方向", "redstone: cleanup" }, kind = "side" },
+    { key = "side_item_in",     label = { "转运器·祭品缓存", "transposer: cache" }, kind = "side" },
+    { key = "side_feed",        label = { "转运器·投料口", "transposer: feed" }, kind = "side" },
+    { key = "side_trash",       label = { "转运器·垃圾箱", "transposer: trash" }, kind = "side" },
+    { key = "side_orb",         label = { "转运器·宝珠箱", "transposer: orb" }, kind = "side" },
+    { key = "mode",             label = { "祭品模式", "offering mode" }, kind = "mode" },
+    { key = "require_lp",       label = { "必须读到 LP", "require LP" }, kind = "bool" },
+    { key = "lp_margin",        label = { "LP 余量", "LP margin" }, kind = "num", step = 1000, min = 0, max = 1e9 },
+    { key = "land_delay",       label = { "落地等待 (秒)", "land delay (s)" }, kind = "num", step = 1, min = 1, max = 120 },
+    { key = "start_timeout",    label = { "启动超时 (秒)", "start timeout (s)" }, kind = "num", step = 5, min = 10, max = 600 },
+    { key = "mine_timeout",     label = { "开采超时 (秒)", "mine timeout (s)" }, kind = "num", step = 60, min = 60, max = 86400 },
+    { key = "ritual_retry",     label = { "启动重试次数", "retry count" }, kind = "num", step = 1, min = 0, max = 10 },
+    { key = "probe_interval",   label = { "扫描间隔 (秒)", "probe interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
+    { key = "lp_interval",      label = { "LP 读取间隔 (秒)", "LP interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
+    { key = "keep_miner_on",    label = { "退出时保留采矿机", "keep miner on quit" }, kind = "bool" },
+    { key = "lang",             label = { "界面语言", "language" }, kind = "lang" },
+}
+
+local function fieldLabel(field)
+    local lang = (S.cfg.lang == "en") and 2 or 1
+    return field.label[lang] or field.label[1]
+end
+
+local function fieldText(field)
+    local value = S.cfg[field.key]
+    if field.kind == "side" then return sideLabel(value) end
+    if field.kind == "mode" then return t("mode_" .. tostring(value or 3)) end
+    if field.kind == "bool" then return value and t("on") or t("off") end
+    if field.kind == "lang" then return (value == "en") and "English" or "中文" end
+    if field.kind == "num" then
+        value = tonumber(value) or 0
+        if value >= 1000 then return compact(value) end
+        return (value % 1 == 0) and tostring(math.floor(value)) or string.format("%.1f", value)
+    end
+    return tostring(value)
+end
+
+--- 左右调整：数字加减、方向/模式/开关循环
+local function adjustField(delta)
+    local field = FIELDS[S.sfield]
+    if not field then return end
+
+    if field.kind == "side" then
+        local current = S.cfg[field.key]
+        local index = 1
+        for i, candidate in ipairs(SIDE_CYCLE) do
+            if candidate == current then index = i break end
+        end
+        index = ((index - 1 + delta) % #SIDE_CYCLE) + 1
+        S.cfg[field.key] = SIDE_CYCLE[index]
+    elseif field.kind == "mode" then
+        local mode = tonumber(S.cfg.mode) or 3
+        mode = ((mode - 1 + delta) % 3) + 1
+        S.cfg.mode = mode
+    elseif field.kind == "bool" then
+        S.cfg[field.key] = not S.cfg[field.key]
+    elseif field.kind == "lang" then
+        S.cfg.lang = (S.cfg.lang == "en") and "zh" or "en"
+    elseif field.kind == "num" then
+        local value = (tonumber(S.cfg[field.key]) or 0) + (field.step or 1) * delta
+        value = clamp(value, field.min or 0, field.max or 1e9)
+        S.cfg[field.key] = value
+    end
+
+    saveConfig()
+    S.dirty = true
+end
+
+--- 回车：数字字段进入编辑，其余等同右调
+local function fieldEnter()
+    local field = FIELDS[S.sfield]
+    if not field then return end
+    if field.kind == "num" then
+        -- fresh：第一次敲数字直接替换掉旧值，不用先删
+        S.edit = { text = tostring(tonumber(S.cfg[field.key]) or 0), fresh = true }
+    else
+        adjustField(1)
+    end
+    S.dirty = true
+end
+
+local function commitEdit()
+    local field = FIELDS[S.sfield]
+    local value = tonumber(S.edit and S.edit.text or "")
+    if field and value then
+        S.cfg[field.key] = clamp(value, field.min or 0, field.max or 1e9)
+        saveConfig()
+    end
+    S.edit = nil
+    S.dirty = true
+end
+
+local function editKey(code, char)
+    local text = S.edit.text
+    if code == 8 then
+        S.edit.text = text:sub(1, -2)
+        S.edit.fresh = false
+    elseif char and char:match("^[%d%.]$") then
+        if S.edit.fresh then
+            S.edit.text = char
+            S.edit.fresh = false
+        elseif #text < 12 then
+            S.edit.text = text .. char
+        end
+    end
+    S.dirty = true
+end
+
+local function settingsComponent()
+    local box = cardRect(math.min(W - 4, 56), math.min(#FIELDS + 4, H - 2))
+    if not box or box.w < 28 or box.h < 6 then return nil end
+
+    local function fingerprint()
+        local parts = { tostring(S.cfg.lang), tostring(box.w), tostring(box.h),
+            tostring(S.sfield), tostring(S.edit and S.edit.text or "") }
+        for _, field in ipairs(FIELDS) do
+            parts[#parts + 1] = tostring(S.cfg[field.key])
+        end
+        return table.concat(parts, "|")
+    end
+
+    local function draw()
+        painter:panel(box, t("p_settings"))
+
+        local x = box.x + 2
+        local width = box.w - 4
+        local labelW = clamp(math.floor(width * 0.52), 12, 26)
+        local rows = box.h - 3
+        local first = clamp(S.sfield - rows + 1, 1, math.max(1, #FIELDS - rows + 1))
+
+        local y = box.y + 1
+        for index = first, math.min(#FIELDS, first + rows - 1) do
+            local field = FIELDS[index]
+            local selected = (index == S.sfield)
+            local bg = selected and "cellSelected" or "surface"
+
+            if selected then painter:fill(rect(box.x + 1, y, box.w - 2, 1), bg) end
+
+            painter:text(x, y, (selected and "> " or "  ") .. fieldLabel(field),
+                selected and "accent" or "text", bg, labelW)
+
+            local value
+            if selected and S.edit then
+                value = S.edit.text .. "_"
+            else
+                value = fieldText(field)
+            end
+            painter:text(x + labelW, y, value,
+                selected and (S.edit and "warning" or "accent") or "muted",
+                bg, width - labelW)
+            y = y + 1
+        end
+
+        painter:textRight(box.x + 2, box.y + box.h - 1, box.w - 4,
+            " " .. t("set_hint") .. " ", "muted", "surface")
+    end
+
+    return { key = "settings", rect = box, fingerprint = fingerprint, draw = draw }
+end
+
+local PHASE_KEY = {    idle = "st_idle", landing = "st_landing", starting = "st_starting",
     mining = "st_mining", error = "st_error",
     waiting_lp = "st_lp_short", no_lp = "st_no_lp",
 }
@@ -927,14 +1148,19 @@ local function headerComponent()
     local function fingerprint()
         return table.concat({
             tostring(S.cfg.lang), tostring(box.w), tostring(S.paused),
-            tostring(S.phase), tostring(#S.logs),
+            tostring(S.phase), tostring(#S.logs), tostring(S.page),
         }, "|")
     end
 
     local function draw()
         painter:backdrop(box, "menu")
         painter:text(1, 1, " " .. t("app") .. " " .. VERSION, "muted", "menu")
-        local hint = (box.w >= 70) and t("hint") or t("hint_short")
+        local hint
+        if S.page == "settings" then
+            hint = t("set_hint")
+        else
+            hint = (box.w >= 78) and (t("hint") .. " · S 设置") or t("hint_short")
+        end
         painter:textRight(2, 1, box.w - 2, hint .. " ", "muted", "menu")
     end
 
@@ -1062,7 +1288,10 @@ local function actionsComponent()
             { label = t("btn_rescan"), action = "rescan" },
             { label = t("btn_diag"), action = "diag" },
         })
-        place({ { label = t("btn_quit"), action = "quit", wide = true, role = "danger" } })
+        place({
+            { label = t("btn_settings"), action = "settings" },
+            { label = t("btn_quit"), action = "quit", role = "danger" },
+        })
     end
 
     return { key = "actions", rect = box, fingerprint = fingerprint, draw = draw }
@@ -1106,6 +1335,12 @@ local components = {}
 
 local function buildComponents()
     components = {}
+    if S.page == "settings" then
+        local settings = settingsComponent()
+        if settings then components[#components + 1] = settings end
+        return
+    end
+
     for _, factory in ipairs({ headerComponent, statusComponent, actionsComponent, logComponent }) do
         local component_ = factory()
         if component_ then components[#components + 1] = component_ end
@@ -1162,6 +1397,14 @@ end
 --=============================================================================
 -- 输入
 --=============================================================================
+local function openPage(page)
+    S.page = page
+    S.edit = nil
+    buildComponents()
+    forceRedraw()
+    S.dirty = true
+end
+
 local function doAction(action)
     if action == "pause" then
         S.paused = not S.paused
@@ -1172,19 +1415,66 @@ local function doAction(action)
         say(string.format(t("msg_scan"), scan()))
     elseif action == "diag" then
         dumpDiag()
+    elseif action == "settings" then
+        openPage("settings")
     elseif action == "quit" then
         S.running = false
     end
     S.dirty = true
 end
 
+--- 设置页的按键
+local function settingsKey(code, char)
+    if S.edit then
+        if code == 28 then                 -- 回车
+            commitEdit()
+        elseif char == "x" or char == "X" or code == 1 then
+            S.edit = nil
+            S.dirty = true
+        else
+            editKey(code, char)
+        end
+        return true
+    end
+
+    if code == 200 then                    -- ↑
+        S.sfield = clamp(S.sfield - 1, 1, #FIELDS)
+        S.dirty = true
+        return true
+    elseif code == 208 then                -- ↓
+        S.sfield = clamp(S.sfield + 1, 1, #FIELDS)
+        S.dirty = true
+        return true
+    elseif code == 203 then                -- ←
+        adjustField(-1)
+        return true
+    elseif code == 205 then                -- →
+        adjustField(1)
+        return true
+    elseif code == 28 then                 -- 回车
+        fieldEnter()
+        return true
+    elseif char == "x" or char == "X" or code == 1 then
+        saveConfig()
+        openPage("main")
+        return true
+    end
+    return false
+end
+
 local function onEvent(name, address, arg1, arg2, arg3)
     if name == "key_down" then
         local code, char = arg1, arg2
+        if S.page == "settings" then
+            settingsKey(code, char)
+            return
+        end
+
         if code == 32 or char == " " then doAction("pause")
         elseif char == "f" or char == "F" then doAction("summon")
         elseif char == "r" or char == "R" then doAction("rescan")
         elseif char == "d" or char == "D" then doAction("diag")
+        elseif char == "s" or char == "S" then doAction("settings")
         elseif char == "q" or char == "Q" then doAction("quit")
         end
     elseif name == "touch" then

@@ -150,12 +150,40 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 - 按键/点击事件一到就立刻重绘，不等下一个刷新周期
 - 实测：连续 14 秒跑 3 颗陨星，总共只写了约 9,000 格 ≈ **640 格/秒**（一屏 80×25 是 2,000 格）
 
-## 五、键位
+## 五、设置页
+
+按 `S`（或点「设置」按钮）进入，所有参数都能在游戏里改，**改完立刻存盘**：
+
+```
+┌─ 设置（改完自动存盘） ─────────────────────┐
+│   红石·仪式方向        s                    │
+│   红石·清理方向        -                    │
+│   转运器·祭品缓存      u                    │
+│   转运器·投料口        d                    │
+│   转运器·垃圾箱        n                    │
+│   转运器·宝珠箱        e                    │
+│   祭品模式             只要纯矿石           │
+│   必须读到 LP          开                   │
+│   LP 余量              1.0K                 │
+│   落地等待 (秒)        12                   │
+│ > 扫描间隔 (秒)        2.0                  │
+│   开采超时 (秒)        3600                 │
+│   …                                         │
+└─ ↑↓ 选择 · ←→ 调整 · 回车 输入 · X 关闭 ───┘
+```
+
+- `↑↓` 选行，`←→` 调整（方向 / 模式 / 开关循环切换，数字按步长加减）
+- 数字项按 `回车` 直接输入，**敲第一个数字就替换掉旧值**，`X` 取消
+- 方向显示成 `d/u/n/s/w/e`，`-` 表示没接
+- `X` 关闭（关闭时再存一次盘）
+
+## 六、键位
 
 | 键 | 作用 |
 |---|---|
 | `空格` | 暂停 / 继续（暂停时不会召唤） |
 | `F` | 立刻召唤一颗（只在待机时有效） |
+| `S` | 打开设置页 |
 | `R` | 重扫设备（新接采矿机/端口后按一下） |
 | `D` | 把诊断信息写到 `/home/MeteorMiner-diag.txt` |
 | `Q` | 退出 |
@@ -164,9 +192,9 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 
 ---
 
-## 六、配置
+## 七、配置
 
-存在 `/home/MeteorMiner.cfg`，第一次运行向导会写。手改也可以：
+存在 `/home/MeteorMiner.cfg`，第一次运行会写入默认值；设置页改的就是它，手改也可以：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -175,17 +203,23 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 | `side_cleanup` | 无 | 可选清理信号 |
 | `side_item_in` / `side_feed` / `side_trash` / `side_orb` | 1/0/2/5 | 转运器四路 |
 | `mode` | 3 | 1=全部祭品 2=排除无矿石 3=只要纯矿石 |
+| `require_lp` | true | 读不到 LP 就拒绝启动 |
 | `lp_margin` | 1000 | LP 余量 |
 | `land_delay` | 12 | 脉冲后等多久算落地（秒） |
 | `start_timeout` | 90 | 落地后等采矿机启动的上限（秒） |
 | `mine_timeout` | 3600 | 单颗开采上限（秒），超了判卡住 |
 | `ritual_retry` | 2 | 采矿机没启动时重新召唤几次 |
 | `keep_miner_on` | true | 退出时是否让采矿机继续开着 |
-| `poll` | 0.5 | 状态机轮询间隔（秒） |
+| `poll` | 1.0 | 状态机节拍（秒） |
+| `probe_interval` | 2.0 | **采矿机状态读取间隔**（秒）；落地/启动阶段自动降到 0.5，开采中最多 1.0 |
+| `lp_interval` | 3.0 | LP 读取间隔（秒）；刚回到待机时强制读一次 |
+| `ui_interval` | 0.5 | 界面重绘间隔（秒） |
+
+觉得机器卡就把 `probe_interval` / `lp_interval` 调大（比如 5 / 10）；想反应更快就调小。
 
 ---
 
-## 七、祭品表
+## 八、祭品表
 
 `offerings.lua` 是「物品 → 类型 + LP 消耗」的表，键是 `item.name:damage`：
 
@@ -200,7 +234,7 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 
 ---
 
-## 八、已知限制 / 待实测
+## 九、已知限制 / 待实测
 
 1. **采矿机状态判定**依赖 `getWorkMaxProgress()` 在「等待」时返回 200。若你的版本返回秒数或别的值，程序会退回文本解析；两种情况都不对时，按 `D` 导出诊断发我。
 2. **落点残留**：陨星只填空气，上一颗没清干净下一颗会缺块。TST 激光采矿机如果连填充方块一起清掉就没问题（待实测）；否则接 `side_cleanup` 或手动清。
@@ -210,7 +244,7 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 
 ---
 
-## 九、文件
+## 十、文件
 
 | 文件 | 作用 |
 |---|---|
