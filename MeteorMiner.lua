@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.10-gui"
+local VERSION = "v0.10.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -890,13 +890,6 @@ local function startCycle(item)
     return true
 end
 
---- 上一颗「同类型」陨星用了多久（用来估算整体进度；
---- 机器自己的 98.3% 是 GUI 内部算的，OC 读不到）
-local function miningTotal()
-    local key = "dur_" .. tostring((S.offering and S.offering.type) or 0)
-    return tonumber(S.cfg[key])
-end
-
 local function step()
     local stamp = now()
 
@@ -975,11 +968,6 @@ local function step()
             local spent = now() - S.started
             S.lastDuration = spent
             S.waitingCount = 0
-            -- 记下这一类型的耗时，下一颗用来估进度
-            if S.offering then
-                S.cfg["dur_" .. tostring(S.offering.type or 0)] = math.floor(spent)
-                saveConfig()
-            end
             say(string.format(t("msg_done"), clock(spent)))
             setPhase("idle")
             return
@@ -1369,43 +1357,22 @@ local function statusComponent()
         row(t("lbl_phase"), phase, phaseRole)
 
         local probeInfo = S.probe or {}
-        local maxp = probeInfo.maxp or 0
-        local ratio = maxp > 0 and (probeInfo.prog / maxp) or 0
-        -- 周期特别短（超频很猛）时，单周期进度只会跳 0/25/50/75/100%，没有意义
-        local cycleShort = (maxp > 0 and maxp <= 60)
 
+        -- 不画进度条：OC 只能读到「单周期」进度（超频后周期 4 tick，只会跳 25% 台阶），
+        -- 机器 GUI 里那个整体百分比没有组件接口，读不到。就老老实实显示状态 + 已采时长。
         if probeInfo.waiting then
             row(t("lbl_miner"), string.format("%d 台 · %s", #S.miners, t("lbl_waiting")), "muted")
-            painter:text(x + labelW, y, string.rep("·", math.max(4, width - labelW)),
-                "muted", "surface", width - labelW)
-        elseif cycleShort then
-            -- 高速开采：单周期进度只会跳 25/50/75/100%，没意义。
-            -- 改用「本类型上一颗的耗时」估算整体进度（第一颗还没数据就只显示已采时间）
+            local elapsed = S.started and (now() - S.started) or 0
+            painter:text(x + labelW, y, S.phase == "idle" and "" or string.format("%s %s",
+                t("lbl_elapsed"), clock(elapsed)), "muted", "surface", width - labelW)
+        elseif probeInfo.active or S.phase == "mining" then
             row(t("lbl_miner"), string.format("%d 台 · %s", #S.miners, t("lbl_mining")), "success")
             local elapsed = S.started and (now() - S.started) or 0
-            local total = miningTotal()
-            local barW = math.max(4, width - labelW - 13)
-            local filled = 0
-            local suffix = string.format(" %s %s", t("lbl_elapsed"), clock(elapsed))
-            local role = "muted"
-            if total and total > 5 then
-                local est = clamp(elapsed / total, 0, 0.99)
-                filled = math.floor(barW * est)
-                suffix = string.format(" %d%%", math.floor(est * 100))
-                role = "barWarn"
-            end
-            painter:text(x + labelW, y,
-                string.rep("█", filled) .. string.rep("░", barW - filled) .. suffix,
-                role, "surface", width - labelW)
+            painter:text(x + labelW, y, string.format("%s %s", t("lbl_elapsed"), clock(elapsed)),
+                "muted", "surface", width - labelW)
         else
-            row(t("lbl_miner"), string.format("%d 台  %d%%", #S.miners, math.floor(ratio * 100)), "text")
-
-            -- 进度条：用方块字符画，网格里也看得见，颜色再叠一层
-            local barW = math.max(4, width - labelW)
-            local filled = math.floor(barW * clamp(ratio, 0, 1))
-            local barRole = (ratio >= 1) and "barOk" or (ratio > 0 and "barWarn" or "muted")
-            painter:text(x + labelW, y, string.rep("█", filled) .. string.rep("░", barW - filled),
-                barRole, "surface", barW)
+            row(t("lbl_miner"), string.format("%d 台 · -", #S.miners), "muted")
+            painter:text(x + labelW, y, "", "muted", "surface", width - labelW)
         end
         y = y + 1
 
