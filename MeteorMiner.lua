@@ -23,9 +23,8 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.12-gui"
+local VERSION = "v0.13-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
-local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
 local STATE_PATH = "/home/MeteorMiner.state"
@@ -134,17 +133,18 @@ local DICT = {
         btn_start = "启动",
         btn_stop = "停止",
         btn_rescan = "重扫",
-        btn_diag = "诊断",
         btn_quit = "退出",
         btn_settings = "设置",
-        hint = "空格 启动/停止 · R 重扫 · D 诊断 · S 设置 · Q 退出",
-        hint_short = "空格/R/D/S/Q",
+        hint = "空格 启动/停止 · R 重扫 · S 设置 · Q 退出",
+        hint_short = "空格/R/S/Q",
         msg_pause = "已暂停（空格继续）",
         msg_resume = "已继续",
         msg_run_on = "started: auto-summoning meteors",
         msg_run_off = "stopped: no new summons (the current meteor may still be mined)",
         msg_run_idle = "ready - press space (or Start) to begin",
-        msg_recover = "last run did not finish cleanly (power loss/crash/quit mid-cycle): %s. Stopped on purpose so we do not summon twice - check the meteor/ritual, then press space",
+        msg_recover = "last shutdown was abnormal: %s",
+        msg_recover_at = "last shutdown was abnormal: %s · %s",
+        msg_recover_hint = "stopped on purpose so we do not summon twice; press space to continue",
         msg_recover_cleared = "scene confirmed, resuming automation",
         msg_already_mining = "the miner is still mining (a meteor is up there) - not summoning another one. Wait for it to finish, or stop the machine and press R to rescan",
         msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R",
@@ -169,7 +169,9 @@ local DICT = {
         msg_run_on = "已启动：开始自动召唤陨星",
         msg_run_off = "已停止：不会再召唤新的（当前这颗会让它自己采完）",
         msg_run_idle = "已就绪，按空格（或点「启动」）开始自动召唤",
-        msg_recover = "上次没有正常收尾（断电/崩溃/中途退出）：%s。为避免重复召唤，已停机等你处理 —— 确认陨石/仪式状态后按空格继续",
+        msg_recover = "上次异常停机：%s",
+        msg_recover_at = "上次异常停机：%s · %s",
+        msg_recover_hint = "为避免重复召唤，已停机等你处理；按空格继续",
         msg_recover_cleared = "已确认现场，继续自动运行",
         msg_already_mining = "采矿机还在开采（天上那颗没采完），先别召唤新的。等它采完，或手动停机器后按 F5 重扫",
         msg_done = "这颗采完了（用时 %s）",
@@ -178,7 +180,6 @@ local DICT = {
         msg_stall = "开采超时（%s），检查是否卡住",
         msg_cycle = "第 %d 颗陨星",
         msg_scan = "重扫设备：%d 台采矿机",
-        msg_diag = "诊断已写入 %s",
         msg_quit = "已退出",
         msg_needcfg = "还没有配置：先跑一次向导",
     },
@@ -225,11 +226,10 @@ local DICT = {
         btn_start = "Start",
         btn_stop = "Stop",
         btn_rescan = "Rescan",
-        btn_diag = "Diag",
         btn_quit = "Quit",
         btn_settings = "Setup",
-        hint = "space start/stop - R rescan - D diag - S setup - Q quit",
-        hint_short = "space/R/D/S/Q",
+        hint = "space start/stop - R rescan - S setup - Q quit",
+        hint_short = "space/R/S/Q",
         msg_pause = "paused (space to resume)",
         msg_resume = "resumed",
         msg_nominer = "no meteor miner found: attach an adapter, then press R",
@@ -257,7 +257,6 @@ local DICT = {
         msg_stall = "mining timeout (%s)",
         msg_cycle = "meteor #%d",
         msg_scan = "rescan: %d miner(s)",
-        msg_diag = "diagnostics written to %s",
         msg_quit = "bye",
         msg_needcfg = "no config yet: run the wizard once",
     },
@@ -1559,10 +1558,9 @@ local function actionsComponent()
             { label = t("btn_rescan"), action = "rescan" },
         })
         place({
-            { label = t("btn_diag"), action = "diag" },
             { label = t("btn_settings"), action = "settings" },
+            { label = t("btn_quit"), action = "quit", role = "danger" },
         })
-        place({ { label = t("btn_quit"), action = "quit", wide = true, role = "danger" } })
     end
 
     return { key = "actions", rect = box, fingerprint = fingerprint, draw = draw }
@@ -1641,57 +1639,6 @@ end
 --=============================================================================
 -- 诊断
 --=============================================================================
-local function dumpDiag()
-    local lines = {
-        "MeteorMiner " .. VERSION,
-        os.date("%Y-%m-%d %H:%M:%S"),
-        "phase=" .. tostring(S.phase) .. " enabled=" .. tostring(S.enabled),
-        "miners=" .. #S.miners .. " redstone=" .. tostring(S.redstone ~= nil)
-            .. " transposer=" .. tostring(S.transposer ~= nil),
-        "lp=" .. tostring(S.lp),
-    }
-    for index, proxy in ipairs(S.miners) do
-        local okName, name = pcall(proxy.getName)
-        local okA, active = pcall(proxy.isMachineActive)
-        local okP, prog = pcall(proxy.getWorkProgress)
-        local okM, maxp = pcall(proxy.getWorkMaxProgress)
-        lines[#lines + 1] = string.format("[%d] %s active=%s prog=%s max=%s",
-            index, tostring(okName and name or "?"), tostring(active), tostring(prog), tostring(maxp))
-
-        -- 传感器原文也存下来：判断状态时可能用得上
-        local okS, info = pcall(proxy.getSensorInformation)
-        if okS and type(info) == "table" then
-            for _, text in ipairs(info) do
-                lines[#lines + 1] = "    " .. tostring(text):gsub("§.", "")
-            end
-        else
-            lines[#lines + 1] = "    <no getSensorInformation>"
-        end
-    end
-
-    local probeInfo = S.probe or {}
-    lines[#lines + 1] = string.format("probe: mining=%s waiting=%s active=%s prog=%s max=%s",
-        tostring(probeInfo.mining), tostring(probeInfo.waiting),
-        tostring(probeInfo.active), tostring(probeInfo.prog), tostring(probeInfo.maxp))
-    lines[#lines + 1] = string.format("side: ritual=%s feed=%s trash=%s orb=%s cache=%s",
-        tostring(S.cfg.side_ritual), tostring(S.cfg.side_feed),
-        tostring(S.cfg.side_trash), tostring(S.cfg.side_orb), tostring(S.cfg.side_item_in))
-    -- 最后一次点击解析到哪：点按钮没反应时可以靠这个判断是坐标没中还是逻辑没动
-    lines[#lines + 1] = "lastTouch: " .. tostring(S.lastTouch or "-")
-        .. "  buttons=" .. tostring(#buttons)
-    for _, button in ipairs(buttons) do
-        local box = button.rect
-        lines[#lines + 1] = string.format("  %s @ x=%d..%d y=%d",
-            tostring(button.action), box.x, box.x + box.w - 1, box.y)
-    end
-    pcall(function()
-        local file = assert(io.open(DIAG_PATH, "w"))
-        file:write(table.concat(lines, "\n"))
-        file:close()
-    end)
-    say(string.format(t("msg_diag"), DIAG_PATH))
-end
-
 --=============================================================================
 -- 输入
 --=============================================================================
@@ -1726,8 +1673,6 @@ local function doAction(action)
         end
     elseif action == "rescan" then
         say(string.format(t("msg_scan"), scan()))
-    elseif action == "diag" then
-        dumpDiag()
     elseif action == "settings" then
         openPage("settings")
     elseif action == "quit" then
@@ -1817,7 +1762,6 @@ local function onEvent(name, address, arg1, arg2, arg3)
         -- 空格：char 是 " "（码点 32），有些版本只看键码 57
         if char == " " or code == 57 then doAction("toggle")
         elseif char == "r" or char == "R" then doAction("rescan")
-        elseif char == "d" or char == "D" then doAction("diag")
         elseif char == "s" or char == "S" then doAction("settings")
         elseif char == "q" or char == "Q" then doAction("quit")
         end
@@ -1908,8 +1852,22 @@ local function main()
         S.probe = probe()                 -- 看看机器现在在干嘛
         setPhase("recover")
         S.enabled = false
-        local detail = leftover:gsub("%s+", " ")
-        say(string.format(t("msg_recover"), detail))
+
+        -- 标记文件里是 what=/at=/cycle=，别整段塞进日志（会撑爆一行被截断）
+        -- 先把「空格 + 键名=」拆成换行，再逐行取值（防止值里带空格时吃穿）
+        local normalized = leftover:gsub("%s([%a_][%w_]*)=", "\n%1=") .. "\n"
+        local what, when = "?", nil
+        for line in normalized:gmatch("([^\n]*)\n") do
+            local key, value = line:match("^([%w_]+)=(.*)$")
+            if key == "what" then
+                what = value
+            elseif key == "at" then
+                local mo, d, h, mi = value:match("^%d+%-(%d%d)%-(%d%d) (%d%d):(%d%d)")
+                if mo then when = string.format("%s-%s %s:%s", mo, d, h, mi) end
+            end
+        end
+        say(string.format(when and t("msg_recover_at") or t("msg_recover"), what, when))
+        say(t("msg_recover_hint"))
         if S.probe and S.probe.mining then
             say(t("msg_already_mining"))
         end
