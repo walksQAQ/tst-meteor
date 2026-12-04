@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.9-gui"
+local VERSION = "v0.9.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -487,10 +487,11 @@ local DEFAULTS = {
     ritual_retry = 2,
     keep_miner_on = true,
     require_lp = true,       -- 读不到 LP 就不启动（false = 盲跑，不推荐）
-    poll = 1.0,              -- 状态机节拍（秒）
-    probe_interval = 2.0,    -- 采矿机状态读取间隔（秒），落地/启动阶段自动加快
-    lp_interval = 3.0,       -- LP 读取间隔（秒）
-    ui_interval = 0.5,       -- 界面重绘间隔（秒）
+    poll = 0.5,                  -- 状态机节拍（秒）
+    probe_interval = 2.0,        -- 待机时采矿机状态读取间隔（秒）
+    progress_interval = 0.5,     -- 开采中进度读取间隔（秒），想更顺滑就调小
+    lp_interval = 3.0,           -- LP 读取间隔（秒）
+    ui_interval = 0.5,           -- 界面重绘间隔（秒）
 }
 
 S = {
@@ -884,13 +885,13 @@ end
 local function step()
     local stamp = now()
 
-    -- 采矿机状态不用每 tick 都读：按 probe_interval 来，
-    -- 落地/启动阶段要抢时间才加快到 0.5 秒
+    -- 采矿机状态不用每 tick 都读：按 probe_interval 来；
+    -- 落地/启动要抢时间，开采中要看清进度，各自用更快的间隔
     local interval = tonumber(S.cfg.probe_interval) or 2.0
     if S.phase == "landing" or S.phase == "starting" then
         interval = math.min(interval, 0.5)
     elseif S.phase == "mining" then
-        interval = math.min(interval, 1.0)
+        interval = math.min(interval, tonumber(S.cfg.progress_interval) or 0.5)
     end
     if not S.probeAt or stamp - S.probeAt >= interval then
         S.probe = probe()
@@ -1074,6 +1075,7 @@ local FIELDS = {
     { key = "mine_timeout",     label = { "开采超时 (秒)", "mine timeout (s)" }, kind = "num", step = 60, min = 60, max = 86400 },
     { key = "ritual_retry",     label = { "启动重试次数", "retry count" }, kind = "num", step = 1, min = 0, max = 10 },
     { key = "probe_interval",   label = { "扫描间隔 (秒)", "probe interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
+    { key = "progress_interval", label = { "开采读数 (秒)", "mining read (s)" }, kind = "num", step = 0.25, min = 0.25, max = 5 },
     { key = "lp_interval",      label = { "LP 读取间隔 (秒)", "LP interval (s)" }, kind = "num", step = 0.5, min = 0.5, max = 30 },
     { key = "keep_miner_on",    label = { "退出时保留采矿机", "keep miner on quit" }, kind = "bool" },
     { key = "lang",             label = { "界面语言", "language" }, kind = "lang" },
@@ -1394,8 +1396,10 @@ local function statusComponent()
 
         row(t("lbl_cycle"), string.format("%d 颗", S.cycle), "text")
         row(t("lbl_last"), S.lastDuration and clock(S.lastDuration) or "-", "muted")
-        row(t("lbl_scan"), string.format("%.1fs / %.1fs",
-            tonumber(S.cfg.probe_interval) or 2, tonumber(S.cfg.lp_interval) or 3), "muted")
+        row(t("lbl_scan"), string.format("%.1f / %.1f / %.1fs",
+            tonumber(S.cfg.probe_interval) or 2,
+            tonumber(S.cfg.progress_interval) or 0.5,
+            tonumber(S.cfg.lp_interval) or 3), "muted")
     end
 
     return { key = "status", rect = box, fingerprint = fingerprint, draw = draw }
