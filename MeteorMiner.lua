@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.17.1-gui"
+local VERSION = "v0.18-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -524,6 +524,7 @@ local DEFAULTS = {
     side_feed = sides.down,
     side_trash = sides.north,
     side_orb = nil,
+    verify_lp = false,           -- 默认不靠 LP 差值判断召唤成没成功（交给采矿机状态）
     lp_margin = 1000,
     activation_cost = 100000,    -- 激活水晶每敲一次扣的 LP（一颗只需敲一次）
     pulse_len = 0.5,             -- 红石脉冲时长（秒）：敲一次就松手，长时间保持会反复激活
@@ -1108,16 +1109,26 @@ local function step()
         if now() - S.phaseAt >= (tonumber(S.cfg.land_delay) or 12) then
             ritualOff()
 
-            -- 用灵魂网络 LP 的变化确认「祭品真的被吃了」：
-            -- 召唤成功时仪式会扣掉催化物对应的 LP，没扣就是没吃到。
-            -- 注意这里量的只是「这 12 秒里网络掉了多少」，可能混进别的消耗
-            -- （其它仪式/祭坛），所以只把它当日志证据，不当成祭品成本。
+            -- LP 差值只当「参考日志」：这 12 秒里网络掉了多少，可能混进别的消耗
+            -- （其它仪式/祭坛/充能）。默认不拿它判断召唤成没成功（verify_lp = false），
+            -- 成功与否交给采矿机状态，避免各种环境因素造成误判。
             local lpNow = readLP()
             local spent
             if lpNow and S.lpBeforeSummon then
                 spent = S.lpBeforeSummon - lpNow
             end
             local catalog = (S.offering and tonumber(S.offering.lp)) or 0
+
+            if spent and spent > 0 then
+                say(string.format(t("msg_lp_delta"),
+                    compact(S.lpBeforeSummon), compact(lpNow), compact(spent)))
+            end
+
+            if not S.cfg.verify_lp then
+                say(t("msg_landed"))
+                setPhase("starting")
+                return
+            end
 
             -- 创造宝珠读出来永远一个数：LP 差值不能用来判断祭品吃没吃掉，直接等采矿机
             if orbCapped(S.lpBeforeSummon) then
@@ -1131,11 +1142,6 @@ local function step()
                 say(t("msg_lp_rising"))
                 setPhase("starting")
                 return
-            end
-
-            if spent and spent > 0 then
-                say(string.format(t("msg_lp_delta"),
-                    compact(S.lpBeforeSummon), compact(lpNow), compact(spent)))
             end
 
             if spent and catalog > 0 and spent >= catalog * 0.5 then
@@ -1334,6 +1340,7 @@ local FIELDS = {
 
     { kind = "header", label = { "运行参数", "Run params" } },
     { key = "require_lp",       label = { "必须读到 LP", "require LP" }, kind = "bool" },
+    { key = "verify_lp",        label = { "用 LP 校验召唤", "verify by LP" }, kind = "bool" },
     { key = "lp_margin",        label = { "LP 余量", "LP margin" }, kind = "num", step = 1000, min = 0, max = 1e9 },
     { key = "activation_cost",  label = { "单次激活 (LP)", "activation (LP)" }, kind = "num", step = 10000, min = 0, max = 10000000 },
     { key = "pulse_len",        label = { "脉冲时长 (秒)", "pulse length (s)" }, kind = "num", step = 0.1, min = 0.1, max = 5 },
