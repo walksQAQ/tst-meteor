@@ -133,7 +133,7 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 │ 类型      纯矿石              │ │                                          │
 │ 累计      3 颗                │ │                                          │
 │ 上一颗    0:04                │ │                                          │
-│ 模式      只要纯矿石          │ │                                          │
+│ 扫描间隔  2.0s / 3.0s         │ │                                          │
 └───────────────────────────────┘ └──────────────────────────────────────────┘
 ┌─ 操作 ─────────────────────────┐
 │    暂停            召唤        │
@@ -162,7 +162,6 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 │   转运器·投料口        d                    │
 │   转运器·垃圾箱        n                    │
 │   转运器·宝珠箱        e                    │
-│   祭品模式             只要纯矿石           │
 │   必须读到 LP          开                   │
 │   LP 余量              1.0K                 │
 │   落地等待 (秒)        12                   │
@@ -172,7 +171,7 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 └─ ↑↓ 选择 · ←→ 调整 · 回车 输入 · X 关闭 ───┘
 ```
 
-- `↑↓` 选行，`←→` 调整（方向 / 模式 / 开关循环切换，数字按步长加减）
+- `↑↓` 选行，`←→` 调整（方向 / 开关循环切换，数字按步长加减）
 - 数字项按 `回车` 直接输入，**敲第一个数字就替换掉旧值**，`X` 取消
 - 方向显示成 `d/u/n/s/w/e`，`-` 表示没接
 - `X` 关闭（关闭时再存一次盘）
@@ -202,7 +201,6 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 | `side_ritual` | 3 (south) | 仪式红石输出方向 |
 | `side_cleanup` | 无 | 可选清理信号 |
 | `side_item_in` / `side_feed` / `side_trash` / `side_orb` | 1/0/2/5 | 转运器四路 |
-| `mode` | 3 | 1=全部祭品 2=排除无矿石 3=只要纯矿石 |
 | `require_lp` | true | 读不到 LP 就拒绝启动 |
 | `lp_margin` | 1000 | LP 余量 |
 | `land_delay` | 12 | 脉冲后等多久算落地（秒） |
@@ -227,9 +225,10 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 ["minecraft:nether_star:0"] = { type = 3, lp = 750000, label = "下界之星" },
 ```
 
-- `type = 1` 无矿石 / `2` 混合 / `3` 纯矿石
-- 模式 3 只用 `type = 3`
+- `type = 1` 无矿石 / `2` 混合 / `3` 纯矿石 —— **只用来在界面上显示，不参与过滤**
+  （TST 激光采矿场会把整颗陨星连填充方块一起挖掉，所以不分模式，白名单里的一律喂）
 - 表外的物品会被转运器丢进垃圾箱（不会卡住流水线）
+- 条目里的 `lp` 必须写对：LP 不够时程序不会召唤
 - 数据来自 GTNH 中文维基《指南:坠星标位自动化》2.9.X 版，可自行增删
 
 ---
@@ -237,7 +236,7 @@ wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua 
 ## 九、已知限制 / 待实测
 
 1. **采矿机状态判定**依赖 `getWorkMaxProgress()` 在「等待」时返回 200。若你的版本返回秒数或别的值，程序会退回文本解析；两种情况都不对时，按 `D` 导出诊断发我。
-2. **落点残留**：陨星只填空气，上一颗没清干净下一颗会缺块。TST 激光采矿机如果连填充方块一起清掉就没问题（待实测）；否则接 `side_cleanup` 或手动清。
+2. **落点残留**：陨星只填空气，上一颗没清干净下一颗会缺块。TST 激光采矿场会把整颗陨星（含填充方块）都挖掉，正常情况下不用额外清理；万一还是留了方块，接 `side_cleanup` 或手动清。
 3. **T1 井架**的陨星中心是信标往上 51 格（T2/T3 是 48 格），摆错会一直等不到陨星。
 4. 单颗开采上限默认 1 小时，大陨星/低电压可能不够，按需调 `mine_timeout`。
 5. 程序不会自动换祭品类型（比如 LP 不足时降到便宜的那颗）——需要的话我可以加「按 LP 自动降级」。

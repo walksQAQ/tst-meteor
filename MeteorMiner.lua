@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.4-gui"
+local VERSION = "v0.4.1-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -90,7 +90,7 @@ local DICT = {
         lbl_kind = "类型",
         lbl_cycle = "累计",
         lbl_last = "上一颗",
-        lbl_mode = "模式",
+        lbl_scan = "扫描间隔",
         st_idle = "待机",
         st_landing = "陨星落地中",
         st_starting = "等采矿机启动",
@@ -104,9 +104,6 @@ local DICT = {
         kind_2 = "混合",
         kind_3 = "纯矿石",
         kind_none = "-",
-        mode_1 = "全部祭品",
-        mode_2 = "排除无矿石",
-        mode_3 = "只要纯矿石",
         btn_pause = "暂停",
         btn_resume = "继续",
         btn_summon = "召唤",
@@ -159,7 +156,7 @@ local DICT = {
         lbl_kind = "kind",
         lbl_cycle = "total",
         lbl_last = "last",
-        lbl_mode = "mode",
+        lbl_scan = "scan",
         st_idle = "idle",
         st_landing = "meteor falling",
         st_starting = "waiting for miner",
@@ -173,9 +170,6 @@ local DICT = {
         kind_2 = "mixed",
         kind_3 = "pure ore",
         kind_none = "-",
-        mode_1 = "all",
-        mode_2 = "skip no-ore",
-        mode_3 = "pure ore only",
         btn_pause = "Pause",
         btn_resume = "Resume",
         btn_summon = "Summon",
@@ -438,7 +432,6 @@ local DEFAULTS = {
     side_feed = sides.down,
     side_trash = sides.north,
     side_orb = nil,
-    mode = 3,
     lp_margin = 1000,
     land_delay = 12,
     start_timeout = 90,
@@ -520,12 +513,10 @@ local function offeringInfo(stack)
     return S.offerings[stack.name .. ":" .. tostring(stack.damage or 0)] or S.offerings[stack.name]
 end
 
+--- TST 激光陨星采矿场会把整颗陨星（矿石 + 填充方块）全部挖掉，
+--- 所以白名单里的祭品一律接受，不再按类型过滤
 local function allowed(info)
-    if not info then return false end
-    local mode = tonumber(S.cfg.mode) or 3
-    if mode == 1 then return true end
-    if mode == 2 then return info.type ~= 1 end
-    return info.type == 3
+    return info ~= nil
 end
 
 local function say(text)
@@ -970,7 +961,6 @@ local FIELDS = {
     { key = "side_feed",        label = { "转运器·投料口", "transposer: feed" }, kind = "side" },
     { key = "side_trash",       label = { "转运器·垃圾箱", "transposer: trash" }, kind = "side" },
     { key = "side_orb",         label = { "转运器·宝珠箱", "transposer: orb" }, kind = "side" },
-    { key = "mode",             label = { "祭品模式", "offering mode" }, kind = "mode" },
     { key = "require_lp",       label = { "必须读到 LP", "require LP" }, kind = "bool" },
     { key = "lp_margin",        label = { "LP 余量", "LP margin" }, kind = "num", step = 1000, min = 0, max = 1e9 },
     { key = "land_delay",       label = { "落地等待 (秒)", "land delay (s)" }, kind = "num", step = 1, min = 1, max = 120 },
@@ -991,7 +981,6 @@ end
 local function fieldText(field)
     local value = S.cfg[field.key]
     if field.kind == "side" then return sideLabel(value) end
-    if field.kind == "mode" then return t("mode_" .. tostring(value or 3)) end
     if field.kind == "bool" then return value and t("on") or t("off") end
     if field.kind == "lang" then return (value == "en") and "English" or "中文" end
     if field.kind == "num" then
@@ -1015,10 +1004,6 @@ local function adjustField(delta)
         end
         index = ((index - 1 + delta) % #SIDE_CYCLE) + 1
         S.cfg[field.key] = SIDE_CYCLE[index]
-    elseif field.kind == "mode" then
-        local mode = tonumber(S.cfg.mode) or 3
-        mode = ((mode - 1 + delta) % 3) + 1
-        S.cfg.mode = mode
     elseif field.kind == "bool" then
         S.cfg[field.key] = not S.cfg[field.key]
     elseif field.kind == "lang" then
@@ -1178,7 +1163,8 @@ local function statusComponent()
             tostring(S.paused), tostring(probeInfo.prog), tostring(probeInfo.maxp),
             tostring(#S.miners), tostring(S.lp),
             tostring(S.offering and S.offering.label or "-"),
-            tostring(S.cycle), tostring(S.lastDuration), tostring(S.cfg.mode),
+            tostring(S.cycle), tostring(S.lastDuration),
+            tostring(S.cfg.probe_interval), tostring(S.cfg.lp_interval),
         }, "|")
     end
 
@@ -1239,7 +1225,8 @@ local function statusComponent()
 
         row(t("lbl_cycle"), string.format("%d 颗", S.cycle), "text")
         row(t("lbl_last"), S.lastDuration and clock(S.lastDuration) or "-", "muted")
-        row(t("lbl_mode"), t("mode_" .. tostring(S.cfg.mode or 3)), "muted")
+        row(t("lbl_scan"), string.format("%.1fs / %.1fs",
+            tonumber(S.cfg.probe_interval) or 2, tonumber(S.cfg.lp_interval) or 3), "muted")
     end
 
     return { key = "status", rect = box, fingerprint = fingerprint, draw = draw }
