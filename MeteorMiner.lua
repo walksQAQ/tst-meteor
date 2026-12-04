@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.16.1-gui"
+local VERSION = "v0.17-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 -- 「正在跑一颗」的标记文件：正常收尾会删掉它。
 -- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
@@ -155,6 +155,8 @@ local DICT = {
         msg_noitem = "祭品缓存箱是空的，等待中",
         msg_noorb = "宝珠箱里没有宝珠，读不到 LP",
         msg_black = "非白名单祭品 %s（%s），丢进垃圾箱",
+        msg_orb_in_cache = "祭品缓存那格里是宝珠！「祭品缓存」和「宝珠箱」多半配成了同一面，已停机，改设置页方向",
+        msg_orb_same_side = "「祭品缓存」和「宝珠箱」配成了同一面：宝珠会被当成祭品。改设置页里的方向再按启动",
         msg_offerings_missing = "祭品表没加载成功（/home/offerings.lua 缺失或损坏），为免把东西全扔了，已暂停。装好 offerings.lua 后按空格继续",
         msg_offerings_ok = "祭品表 %d 条",
         msg_low = "LP 不足：需要 %s（祭品 %s + 激活 %s），当前 %s（够之前不会启动仪式）",
@@ -247,6 +249,8 @@ local DICT = {
         msg_noitem = "offering cache is empty",
         msg_noorb = "no orb in the orb chest, LP unknown",
         msg_black = "offering %s (%s) is not whitelisted, sent to trash",
+        msg_orb_in_cache = "the offering cache slot holds a BLOOD ORB! cache and orb sides are probably the same - stopped, fix the sides in Setup",
+        msg_orb_same_side = "offering cache and orb chest are on the same side: the orb would be treated as an offering. Fix the sides in Setup",
         msg_offerings_missing = "offerings table failed to load (/home/offerings.lua missing or broken); paused to avoid trashing everything",
         msg_offerings_ok = "offerings table: %d entries",
         msg_low = "not enough LP: need %s (offering %s + activation %s), have %s (the ritual is not started)",
@@ -858,6 +862,15 @@ local function pickOffering()
     local slot, stack = firstSlot(side)
     if not stack then
         S.nextOffering = nil
+        return nil
+    end
+
+    -- 宝珠（带 networkEssence 的东西）永远不是祭品：
+    -- 一旦在这里看到它，说明「祭品缓存」和「宝珠箱」配到了同一面，
+    -- 绝对不能把它当"非白名单祭品"丢垃圾箱
+    if stackEssence(stack) ~= nil then
+        say(t("msg_orb_in_cache"))
+        S.enabled = false
         return nil
     end
 
@@ -2006,7 +2019,13 @@ local function main()
     if S.lp == nil then
         say(t("msg_noorb"))
     end
-    S.nextOffering = pickOffering()
+    -- 方向自检：祭品缓存和宝珠箱配成同一面的话，宝珠会被当成祭品，必须拦下来
+    if S.cfg.side_orb ~= nil and S.cfg.side_item_in == S.cfg.side_orb then
+        say(t("msg_orb_same_side"))
+        S.enabled = false
+    else
+        S.nextOffering = pickOffering()
+    end
 
     -- 上次没正常收尾（断电/崩溃/中途退出）：停机等玩家确认，绝不自动继续召唤
     local leftover = loadRunning()
