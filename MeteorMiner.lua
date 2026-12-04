@@ -23,9 +23,12 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.10.2-gui"
+local VERSION = "v0.11-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
+-- 「正在跑一颗」的标记文件：正常收尾会删掉它。
+-- 下次启动如果发现它还在，说明上次是断电/崩溃等异常停机。
+local STATE_PATH = "/home/MeteorMiner.state"
 
 --=============================================================================
 -- 小工具
@@ -119,6 +122,7 @@ local DICT = {
         st_mining = "开采中",
         st_paused = "已暂停",
         st_stopped = "未启动",
+        st_recover = "异常停机",
         st_error = "出错中断",
         st_none = "未配置",
         st_lp_short = "LP 不足",
@@ -140,6 +144,9 @@ local DICT = {
         msg_run_on = "started: auto-summoning meteors",
         msg_run_off = "stopped: no new summons (the current meteor may still be mined)",
         msg_run_idle = "ready - press space (or Start) to begin",
+        msg_recover = "last run did not finish cleanly (power loss/crash/quit mid-cycle): %s. Stopped on purpose so we do not summon twice - check the meteor/ritual, then press space",
+        msg_recover_cleared = "scene confirmed, resuming automation",
+        msg_already_mining = "the miner is still mining (a meteor is up there) - not summoning another one. Wait for it to finish, or stop the machine and press R to rescan",
         msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R",
         msg_nored = "没有红石 IO 端口：仪式没法启动",
         msg_notrans = "没有转运器：祭品塞不进去",
@@ -162,6 +169,9 @@ local DICT = {
         msg_run_on = "已启动：开始自动召唤陨星",
         msg_run_off = "已停止：不会再召唤新的（当前这颗会让它自己采完）",
         msg_run_idle = "已就绪，按空格（或点「启动」）开始自动召唤",
+        msg_recover = "上次没有正常收尾（断电/崩溃/中途退出）：%s。为避免重复召唤，已停机等你处理 —— 确认陨石/仪式状态后按空格继续",
+        msg_recover_cleared = "已确认现场，继续自动运行",
+        msg_already_mining = "采矿机还在开采（天上那颗没采完），先别召唤新的。等它采完，或手动停机器后按 F5 重扫",
         msg_done = "这颗采完了（用时 %s）",
         msg_retry = "采矿机没在 %d 秒内启动，重新召唤（第 %d 次）",
         msg_giveup = "多次没启动，已停下：①祭品要作为掉落物落在主仪式石上方一格（塞进箱子不算）②落点别有残块。改完按空格重新启动",
@@ -203,6 +213,7 @@ local DICT = {
         st_mining = "mining",
         st_paused = "paused",
         st_stopped = "stopped",
+        st_recover = "recovered",
         st_error = "error",
         st_none = "not configured",
         st_lp_short = "not enough LP",
@@ -555,6 +566,35 @@ local function saveConfig()
     end)
 end
 
+--=============================================================================
+-- 异常停机检测
+--
+-- 发起召唤时写一个标记文件，收尾（采完 / 正常退出）时删掉。
+-- 下次启动如果发现标记还在 → 上次是断电/崩溃 → 不自动继续，停机等玩家处理。
+--=============================================================================
+
+local function markRunning(what)
+    pcall(function()
+        local file = assert(io.open(STATE_PATH, "w"))
+        file:write(string.format("what=%s\nat=%s\ncycle=%d\n",
+            tostring(what or "?"), os.date("%Y-%m-%d %H:%M:%S"), S.cycle or 0))
+        file:close()
+    end)
+end
+
+local function clearRunning()
+    pcall(function() os.remove(STATE_PATH) end)
+end
+
+--- 有标记就返回里面的内容（字符串），没有就 nil
+local function loadRunning()
+    local file = io.open(STATE_PATH, "r")
+    if not file then return nil end
+    local text = file:read("*a") or ""
+    file:close()
+    return text ~= "" and text or "?"
+end
+
 --- 读祭品表；返回条数。表空了/读不到是要命的：所有物品都会被当成白名单外丢掉
 local function loadOfferings()
     S.offerings = {}
@@ -836,6 +876,12 @@ local function startCycle(item)
     if not S.redstone then say(t("msg_nored")) setPhase("error") return false end
     if not S.transposer then say(t("msg_notrans")) setPhase("error") return false end
 
+    -- 机器还在采：说明天上已经有一颗了，绝不能再召唤一颗
+    if S.probe and S.probe.mining then
+        say(t("msg_already_mining"))
+        return false
+    end
+
     item = item or pickOffering()
     if not item then say(t("msg_noitem")) return false end
 
@@ -880,6 +926,7 @@ local function startCycle(item)
 
     S.offering = item
     ritualOn()          -- 激活仪式（投料装置如果和仪式同一路红石，也会一起被触发）
+    markRunning(item.label)   -- 标记「正在跑一颗」，异常停机时下次启动能发现
     say(string.format(t("msg_feed"), item.label, sideLabel(S.cfg.side_feed)))
     S.cycle = S.cycle + 1
     say(string.format(t("msg_cycle"), S.cycle))
@@ -905,6 +952,9 @@ local function step()
         S.probe = probe()
         S.probeAt = stamp
     end
+
+    -- 异常停机恢复：只读状态，不动红石、不召唤，等玩家按空格确认
+    if S.phase == "recover" then return end
 
     if S.phase == "landing" then
         if now() - S.phaseAt >= (tonumber(S.cfg.land_delay) or 12) then
@@ -971,6 +1021,7 @@ local function step()
             local spent = now() - S.started
             S.lastDuration = spent
             S.waitingCount = 0
+            clearRunning()      -- 这一颗正常收尾，去掉异常停机标记
             say(string.format(t("msg_done"), clock(spent)))
             setPhase("idle")
             return
@@ -1287,12 +1338,14 @@ local PHASE_KEY = {
     idle = "st_idle", landing = "st_landing", starting = "st_starting",
     mining = "st_mining", error = "st_error",
     waiting_lp = "st_lp_short", no_lp = "st_no_lp",
+    recover = "st_recover",
 }
 
 local function phaseText()
+    if S.phase == "recover" then return t("st_recover"), "danger" end
     if not S.enabled then return t("st_stopped"), "muted" end
     local key = PHASE_KEY[S.phase] or "st_idle"
-    local role = (S.phase == "error") and "danger"
+    local role = (S.phase == "error" or S.phase == "recover") and "danger"
         or (S.phase == "mining") and "success"
         or (S.phase == "waiting_lp") and "warning"
         or (S.phase == "no_lp") and "danger"
@@ -1366,8 +1419,9 @@ local function statusComponent()
         if probeInfo.waiting then
             row(t("lbl_miner"), string.format("%d 台 · %s", #S.miners, t("lbl_waiting")), "muted")
             local elapsed = S.started and (now() - S.started) or 0
-            painter:text(x + labelW, y, S.phase == "idle" and "" or string.format("%s %s",
-                t("lbl_elapsed"), clock(elapsed)), "muted", "surface", width - labelW)
+            local showElapsed = (S.phase == "landing" or S.phase == "starting" or S.phase == "mining")
+            painter:text(x + labelW, y, showElapsed and string.format("%s %s",
+                t("lbl_elapsed"), clock(elapsed)) or "", "muted", "surface", width - labelW)
         elseif probeInfo.active or S.phase == "mining" then
             row(t("lbl_miner"), string.format("%d 台 · %s", #S.miners, t("lbl_mining")), "success")
             local elapsed = S.started and (now() - S.started) or 0
@@ -1595,6 +1649,16 @@ end
 
 local function doAction(action)
     if action == "toggle" then
+        if not S.enabled and S.phase == "recover" then
+            -- 玩家确认过现场了：清掉标记再继续
+            clearRunning()
+            S.recovered = nil
+            setPhase("idle")
+            S.enabled = true
+            say(t("msg_recover_cleared"))
+            S.dirty = true
+            return
+        end
         S.enabled = not S.enabled
         if S.enabled then
             if S.phase == "error" then setPhase("idle") end
@@ -1767,6 +1831,21 @@ local function main()
 
     -- 不自动开始：等玩家按空格 / 点「启动」
     say(t("msg_run_idle"))
+
+    -- 上次没正常收尾（断电/崩溃/中途退出）：停机等玩家确认，绝不自动继续召唤
+    local leftover = loadRunning()
+    if leftover then
+        ritualOff()                       -- 红石可能还挂着，先放开
+        S.recovered = leftover
+        S.probe = probe()                 -- 看看机器现在在干嘛
+        setPhase("recover")
+        S.enabled = false
+        local detail = leftover:gsub("%s+", " ")
+        say(string.format(t("msg_recover"), detail))
+        if S.probe and S.probe.mining then
+            say(t("msg_already_mining"))
+        end
+    end
 
     local nextState = 0
     local nextDraw = 0
