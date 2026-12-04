@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.5.2-gui"
+local VERSION = "v0.6-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -76,7 +76,7 @@ local DICT = {
         p_log = "运行日志",
         p_actions = "操作",
         p_settings = "设置（改完自动存盘）",
-        set_hint = "↑↓ 选择 · ←→ 调整 · 方向可直按 d/u/n/s/w/e · 回车 输入 · X 关闭",
+        set_hint = "↑↓ 选择 · ←→ 切换方向 · 回车 输入 · X 关闭",
         on = "开",
         off = "关",
         lbl_phase = "阶段",
@@ -142,7 +142,7 @@ local DICT = {
         p_log = "Log",
         p_actions = "Actions",
         p_settings = "Settings (saved on change)",
-        set_hint = "up/down select - left/right adjust - type d/u/n/s/w/e for sides - enter types - X close",
+        set_hint = "up/down select - left/right change - enter type - X close",
         on = "on",
         off = "off",
         lbl_phase = "phase",
@@ -472,7 +472,7 @@ S = {
     waitingCount = 0,
     probe = { prog = 0, maxp = 0 },
     page = "main",          -- main | settings
-    sfield = 1,
+    sfield = 2,             -- 1 是分组标题，从第一个可选项开始（openPage 里还会再校正）
     edit = nil,
     dirty = true,
     running = true,
@@ -950,14 +950,21 @@ end
 -- 设置页
 --=============================================================================
 local SIDE_LABELS = {
-    [sides.down] = "d", [sides.up] = "u", [sides.north] = "n",
-    [sides.south] = "s", [sides.west] = "w", [sides.east] = "e",
+    zh = {
+        [sides.down] = "下", [sides.up] = "上", [sides.north] = "北",
+        [sides.south] = "南", [sides.west] = "西", [sides.east] = "东",
+    },
+    en = {
+        [sides.down] = "down", [sides.up] = "up", [sides.north] = "north",
+        [sides.south] = "south", [sides.west] = "west", [sides.east] = "east",
+    },
 }
 
---- 方向在界面上显示成字母
+--- 方向在界面上显示成中文（英文界面显示单词）
 local function sideLabel(value)
-    if value == nil then return "-" end
-    return SIDE_LABELS[value] or tostring(value)
+    if value == nil then return (S.cfg.lang == "en") and "none" or "未接" end
+    local table_ = SIDE_LABELS[S.cfg.lang] or SIDE_LABELS.zh
+    return table_[value] or tostring(value)
 end
 
 -- 方向循环表：SIDE_NONE 表示「未接」，其余是 sides 的值。
@@ -967,12 +974,17 @@ local SIDE_NONE = "none"
 local SIDE_CYCLE = { SIDE_NONE, sides.down, sides.up, sides.north, sides.south, sides.west, sides.east }
 
 local FIELDS = {
-    { key = "side_ritual",      label = { "红石·仪式方向", "redstone: ritual" }, kind = "side" },
-    { key = "side_cleanup",     label = { "红石·清理方向", "redstone: cleanup" }, kind = "side" },
-    { key = "side_item_in",     label = { "转运器·祭品缓存", "transposer: cache" }, kind = "side" },
-    { key = "side_feed",        label = { "转运器·投料口", "transposer: feed" }, kind = "side" },
-    { key = "side_trash",       label = { "转运器·垃圾箱", "transposer: trash" }, kind = "side" },
-    { key = "side_orb",         label = { "转运器·宝珠箱", "transposer: orb" }, kind = "side" },
+    { kind = "header", label = { "红石 IO", "Redstone IO" } },
+    { key = "side_ritual",      label = { "仪式输出", "ritual out" }, kind = "side" },
+    { key = "side_cleanup",     label = { "清理输出", "cleanup out" }, kind = "side" },
+
+    { kind = "header", label = { "转运器", "Transposer" } },
+    { key = "side_item_in",     label = { "祭品缓存", "offering cache" }, kind = "side" },
+    { key = "side_feed",        label = { "投料口", "ritual feed" }, kind = "side" },
+    { key = "side_trash",       label = { "垃圾箱", "trash" }, kind = "side" },
+    { key = "side_orb",         label = { "宝珠箱", "orb chest" }, kind = "side" },
+
+    { kind = "header", label = { "运行参数", "Run params" } },
     { key = "require_lp",       label = { "必须读到 LP", "require LP" }, kind = "bool" },
     { key = "lp_margin",        label = { "LP 余量", "LP margin" }, kind = "num", step = 1000, min = 0, max = 1e9 },
     { key = "land_delay",       label = { "落地等待 (秒)", "land delay (s)" }, kind = "num", step = 1, min = 1, max = 120 },
@@ -988,6 +1000,33 @@ local FIELDS = {
 local function fieldLabel(field)
     local lang = (S.cfg.lang == "en") and 2 or 1
     return field.label[lang] or field.label[1]
+end
+
+local function isHeader(field)
+    return field and field.kind == "header"
+end
+
+--- 上下移动光标时跳过分组标题
+local function moveField(delta)
+    local index = S.sfield
+    for _ = 1, #FIELDS do
+        index = index + delta
+        if index < 1 then index = #FIELDS end
+        if index > #FIELDS then index = 1 end
+        if not isHeader(FIELDS[index]) then
+            S.sfield = index
+            break
+        end
+    end
+    S.dirty = true
+end
+
+--- 把光标放在第一个可选行上
+local function resetFieldCursor()
+    for index, field in ipairs(FIELDS) do
+        if not isHeader(field) then S.sfield = index return end
+    end
+    S.sfield = 1
 end
 
 local function fieldText(field)
@@ -1006,7 +1045,7 @@ end
 --- 左右调整：数字加减、方向/模式/开关循环
 local function adjustField(delta)
     local field = FIELDS[S.sfield]
-    if not field then return end
+    if not field or isHeader(field) then return end
 
     if field.kind == "side" then
         -- 注意：这里用的是「稠密数组 + 0 表示未接」，不能放 nil ——
@@ -1036,7 +1075,7 @@ end
 --- 回车：数字字段进入编辑，其余等同右调
 local function fieldEnter()
     local field = FIELDS[S.sfield]
-    if not field then return end
+    if not field or isHeader(field) then return end
     if field.kind == "num" then
         -- fresh：第一次敲数字直接替换掉旧值，不用先删
         S.edit = { text = tostring(tonumber(S.cfg[field.key]) or 0), fresh = true }
@@ -1104,23 +1143,33 @@ local function settingsComponent()
         local y = box.y + 1
         for index = first, math.min(#FIELDS, first + rows - 1) do
             local field = FIELDS[index]
-            local selected = (index == S.sfield)
-            local bg = selected and "cellSelected" or "surface"
 
-            if selected then painter:fill(rect(box.x + 1, y, box.w - 2, 1), bg) end
-
-            painter:text(x, y, (selected and "> " or "  ") .. fieldLabel(field),
-                selected and "accent" or "text", bg, labelW)
-
-            local value
-            if selected and S.edit then
-                value = S.edit.text .. "_"
+            if isHeader(field) then
+                -- 分组标题：一行分隔线，不可选中
+                local label = " " .. fieldLabel(field) .. " "
+                local used = painter:measure("──") + painter:measure(label)
+                painter:text(x, y, "──" .. label .. string.rep("─", math.max(0, width - used)),
+                    "accent", "surface", width)
+                y = y + 1
             else
-                value = fieldText(field)
+                local selected = (index == S.sfield)
+                local bg = selected and "cellSelected" or "surface"
+
+                if selected then painter:fill(rect(box.x + 1, y, box.w - 2, 1), bg) end
+
+                painter:text(x, y, (selected and "> " or "  ") .. fieldLabel(field),
+                    selected and "accent" or "text", bg, labelW)
+
+                local value
+                if selected and S.edit then
+                    value = S.edit.text .. "_"
+                else
+                    value = fieldText(field)
+                end
+                painter:textRight(x + labelW, y, valueW, value,
+                    selected and (S.edit and "warning" or "accent") or "muted", bg)
+                y = y + 1
             end
-            painter:textRight(x + labelW, y, valueW, value,
-                selected and (S.edit and "warning" or "accent") or "muted", bg)
-            y = y + 1
         end
 
         -- 提示单独占一行，压在边框上会看着像坏了
@@ -1130,7 +1179,8 @@ local function settingsComponent()
     return { key = "settings", rect = box, fingerprint = fingerprint, draw = draw }
 end
 
-local PHASE_KEY = {    idle = "st_idle", landing = "st_landing", starting = "st_starting",
+local PHASE_KEY = {
+    idle = "st_idle", landing = "st_landing", starting = "st_starting",
     mining = "st_mining", error = "st_error",
     waiting_lp = "st_lp_short", no_lp = "st_no_lp",
 }
@@ -1407,6 +1457,7 @@ end
 local function openPage(page)
     S.page = page
     S.edit = nil
+    if page == "settings" then resetFieldCursor() end
     buildComponents()
     forceRedraw()
     S.dirty = true
@@ -1466,12 +1517,10 @@ local function settingsKey(code, char)
     end
 
     if code == 200 then                    -- ↑
-        S.sfield = clamp(S.sfield - 1, 1, #FIELDS)
-        S.dirty = true
+        moveField(-1)
         return true
     elseif code == 208 then                -- ↓
-        S.sfield = clamp(S.sfield + 1, 1, #FIELDS)
-        S.dirty = true
+        moveField(1)
         return true
     elseif code == 203 then                -- ←
         adjustField(-1)
