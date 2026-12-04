@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.9.1-gui"
+local VERSION = "v0.10-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -100,6 +100,9 @@ local DICT = {
         lbl_phase = "阶段",
         lbl_miner = "采矿机",
         lbl_waiting = "等待陨星",
+        lbl_mining = "开采中",
+        lbl_elapsed = "已采",
+        lbl_per_cycle = "周期",
         lbl_prog = "进度",
         lbl_lp = "灵魂网络",
         lbl_need = "本颗需求",
@@ -181,6 +184,9 @@ local DICT = {
         lbl_phase = "phase",
         lbl_miner = "miner",
         lbl_waiting = "waiting for meteor",
+        lbl_mining = "mining",
+        lbl_elapsed = "elapsed",
+        lbl_per_cycle = "cycle",
         lbl_prog = "progress",
         lbl_lp = "soul network",
         lbl_need = "cost",
@@ -815,6 +821,8 @@ local function setPhase(phase)
     S.phaseAt = now()
     -- 回到待机时，下一次立刻重新读 LP（别拿上一轮缓存的）
     if phase == "idle" then S.lpAt = nil end
+    -- 进新阶段立刻重读一次机器状态，别拿上一阶段的旧数据画界面
+    S.probeAt = nil
     S.dirty = true
 end
 
@@ -880,6 +888,13 @@ local function startCycle(item)
     S.waitingCount = 0
     setPhase("landing")
     return true
+end
+
+--- 上一颗「同类型」陨星用了多久（用来估算整体进度；
+--- 机器自己的 98.3% 是 GUI 内部算的，OC 读不到）
+local function miningTotal()
+    local key = "dur_" .. tostring((S.offering and S.offering.type) or 0)
+    return tonumber(S.cfg[key])
 end
 
 local function step()
@@ -960,6 +975,11 @@ local function step()
             local spent = now() - S.started
             S.lastDuration = spent
             S.waitingCount = 0
+            -- 记下这一类型的耗时，下一颗用来估进度
+            if S.offering then
+                S.cfg["dur_" .. tostring(S.offering.type or 0)] = math.floor(spent)
+                saveConfig()
+            end
             say(string.format(t("msg_done"), clock(spent)))
             setPhase("idle")
             return
@@ -1349,13 +1369,34 @@ local function statusComponent()
         row(t("lbl_phase"), phase, phaseRole)
 
         local probeInfo = S.probe or {}
-        local ratio = (probeInfo.maxp or 0) > 0 and (probeInfo.prog / probeInfo.maxp) or 0
+        local maxp = probeInfo.maxp or 0
+        local ratio = maxp > 0 and (probeInfo.prog / maxp) or 0
+        -- 周期特别短（超频很猛）时，单周期进度只会跳 0/25/50/75/100%，没有意义
+        local cycleShort = (maxp > 0 and maxp <= 60)
 
-        -- 等待陨星时那 0..200 的进度是轮询周期，不是开采进度，别当成百分比显示
         if probeInfo.waiting then
             row(t("lbl_miner"), string.format("%d 台 · %s", #S.miners, t("lbl_waiting")), "muted")
             painter:text(x + labelW, y, string.rep("·", math.max(4, width - labelW)),
                 "muted", "surface", width - labelW)
+        elseif cycleShort then
+            -- 高速开采：单周期进度只会跳 25/50/75/100%，没意义。
+            -- 改用「本类型上一颗的耗时」估算整体进度（第一颗还没数据就只显示已采时间）
+            row(t("lbl_miner"), string.format("%d 台 · %s", #S.miners, t("lbl_mining")), "success")
+            local elapsed = S.started and (now() - S.started) or 0
+            local total = miningTotal()
+            local barW = math.max(4, width - labelW - 13)
+            local filled = 0
+            local suffix = string.format(" %s %s", t("lbl_elapsed"), clock(elapsed))
+            local role = "muted"
+            if total and total > 5 then
+                local est = clamp(elapsed / total, 0, 0.99)
+                filled = math.floor(barW * est)
+                suffix = string.format(" %d%%", math.floor(est * 100))
+                role = "barWarn"
+            end
+            painter:text(x + labelW, y,
+                string.rep("█", filled) .. string.rep("░", barW - filled) .. suffix,
+                role, "surface", width - labelW)
         else
             row(t("lbl_miner"), string.format("%d 台  %d%%", #S.miners, math.floor(ratio * 100)), "text")
 
