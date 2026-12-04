@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.6.2-gui"
+local VERSION = "v0.6.3-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -64,6 +64,24 @@ local function now() return computer.uptime() end
 
 local function rect(x, y, w, h)
     return { x = x, y = y, w = w, h = h }
+end
+
+local SIDE_LABELS = {
+    zh = {
+        [sides.down] = "下", [sides.up] = "上", [sides.north] = "北",
+        [sides.south] = "南", [sides.west] = "西", [sides.east] = "东",
+    },
+    en = {
+        [sides.down] = "down", [sides.up] = "up", [sides.north] = "north",
+        [sides.south] = "south", [sides.west] = "west", [sides.east] = "east",
+    },
+}
+
+--- 方向在界面上显示成中文（英文界面显示单词）
+local function sideLabel(value)
+    if value == nil then return (S.cfg.lang == "en") and "none" or "未接" end
+    local table_ = SIDE_LABELS[S.cfg.lang] or SIDE_LABELS.zh
+    return table_[value] or tostring(value)
 end
 
 --=============================================================================
@@ -123,12 +141,15 @@ local DICT = {
         msg_black = "非白名单祭品，丢进垃圾箱",
         msg_low = "LP 不足：需要 %s，当前 %s（够之前不会启动仪式）",
         msg_nolp_read = "读不到 LP：宝珠箱里没有宝珠，或者宝珠那面没接转运器",
-        msg_feed = "投放祭品 %s，启动仪式",
+        msg_feed = "已把 %s 投入 %s 面的容器，启动仪式",
+        msg_feed_fail = "投料失败：%s",
+        msg_feed_is_trash = "投料口和垃圾箱配成同一面了：祭品会被直接扔掉。改设置页里的「投料口」",
+        msg_feed_is_source = "投料口和祭品缓存配成同一面了：东西出不去。改设置页里的「投料口」",
         msg_landed = "陨星已落下，等采矿机启动",
         msg_started = "采矿机开始工作",
         msg_done = "这颗采完了（用时 %s）",
         msg_retry = "采矿机没在 %d 秒内启动，重新召唤（第 %d 次）",
-        msg_giveup = "多次没启动，已停下：检查落点残块，按 F 重试",
+        msg_giveup = "多次没启动，已停下：①祭品要作为掉落物落在主仪式石上方一格（塞进箱子不算）②落点别有残块。改完按 F 重试",
         msg_stall = "开采超时（%s），检查是否卡住",
         msg_cycle = "第 %d 颗陨星",
         msg_scan = "重扫设备：%d 台采矿机",
@@ -189,7 +210,10 @@ local DICT = {
         msg_black = "offering not whitelisted, sending to trash",
         msg_low = "not enough LP: need %s, have %s (the ritual is not started)",
         msg_nolp_read = "cannot read LP: no orb in the orb chest, or that side has no transposer",
-        msg_feed = "fed %s, starting the ritual",
+        msg_feed = "fed %s into the %s side, starting the ritual",
+        msg_feed_fail = "feed failed: %s",
+        msg_feed_is_trash = "feed and trash point at the same side: offerings would be thrown away",
+        msg_feed_is_source = "feed and cache point at the same side: nothing can move",
         msg_landed = "meteor landed, waiting for the miner",
         msg_started = "miner started",
         msg_done = "meteor cleared (%s)",
@@ -434,6 +458,7 @@ local painter = Painter.new(gpu, THEME)
 local DEFAULTS = {
     lang = "zh",
     side_ritual = sides.south,
+    side_feed_signal = nil,      -- 可选：投掷器红石信号（激活仪式前把祭品弹到石头上方）
     side_cleanup = nil,
     side_item_in = sides.up,
     side_feed = sides.down,
@@ -715,9 +740,32 @@ local function pickOffering()
     }
 end
 
+--- 把祭品塞进「投料口」那一面的容器
+--- 注意：仪式吃的是「丢在主仪式石上方一格的物品实体」，塞进箱子本身不解决问题，
+--- 箱子下面得接投掷器/漏斗把东西吐出来（或者干脆用投掷器当投料口）。
 local function feedOffering(item)
+    if S.cfg.side_feed == nil then return false, "没有设置投料口方向" end
     local ok, moved = pcall(S.transposer.transferItem, S.cfg.side_item_in, S.cfg.side_feed, 1, item.slot)
-    return ok and (tonumber(moved) or 0) > 0
+    if not ok then return false, "转运器报错：" .. tostring(moved) end
+    local count = tonumber(moved) or 0
+    if count <= 0 then
+        return false, string.format("%s 面没有能接收物品的容器（或者已经满了）",
+            sideLabel(S.cfg.side_feed))
+    end
+    return true
+end
+
+--- 投掷器的红石信号（可选）：仪式激活前把它弹出去
+local function feederOn()
+    if S.redstone and S.cfg.side_feed_signal ~= nil then
+        pcall(S.redstone.setOutput, S.cfg.side_feed_signal, 15)
+    end
+end
+
+local function feederOff()
+    if S.redstone and S.cfg.side_feed_signal ~= nil then
+        pcall(S.redstone.setOutput, S.cfg.side_feed_signal, 0)
+    end
 end
 
 local function ritualOn()
@@ -729,6 +777,7 @@ local function ritualOff()
     if S.redstone and S.cfg.side_ritual ~= nil then
         pcall(S.redstone.setOutput, S.cfg.side_ritual, 0)
     end
+    feederOff()
 end
 
 local function cleanupOn()
@@ -785,11 +834,30 @@ local function startCycle(item)
     end
 
     S.lpShort = nil
-    if not feedOffering(item) then say(t("msg_noitem")) return false end
+
+    -- 投料口和垃圾箱配成同一面 → 等于把祭品直接扔掉，必须拦住
+    if S.cfg.side_feed ~= nil and S.cfg.side_feed == S.cfg.side_trash then
+        say(t("msg_feed_is_trash"))
+        setPhase("error")
+        return false
+    end
+    if S.cfg.side_feed ~= nil and S.cfg.side_feed == S.cfg.side_item_in then
+        say(t("msg_feed_is_source"))
+        setPhase("error")
+        return false
+    end
+
+    local fed, feedErr = feedOffering(item)
+    if not fed then
+        say(string.format(t("msg_feed_fail"), tostring(feedErr)))
+        setPhase("error")
+        return false
+    end
 
     S.offering = item
-    ritualOn()
-    say(string.format(t("msg_feed"), item.label))
+    feederOn()          -- 先把投掷器弹出去（没配就跳过）
+    ritualOn()          -- 再激活仪式
+    say(string.format(t("msg_feed"), item.label, sideLabel(S.cfg.side_feed)))
     S.cycle = S.cycle + 1
     say(string.format(t("msg_cycle"), S.cycle))
 
@@ -949,23 +1017,7 @@ end
 --=============================================================================
 -- 设置页
 --=============================================================================
-local SIDE_LABELS = {
-    zh = {
-        [sides.down] = "下", [sides.up] = "上", [sides.north] = "北",
-        [sides.south] = "南", [sides.west] = "西", [sides.east] = "东",
-    },
-    en = {
-        [sides.down] = "down", [sides.up] = "up", [sides.north] = "north",
-        [sides.south] = "south", [sides.west] = "west", [sides.east] = "east",
-    },
-}
-
---- 方向在界面上显示成中文（英文界面显示单词）
-local function sideLabel(value)
-    if value == nil then return (S.cfg.lang == "en") and "none" or "未接" end
-    local table_ = SIDE_LABELS[S.cfg.lang] or SIDE_LABELS.zh
-    return table_[value] or tostring(value)
-end
+-- SIDE_LABELS / sideLabel 挪到文件前面了（投料失败提示要用）
 
 -- 方向循环表：SIDE_NONE 表示「未接」，其余是 sides 的值。
 -- 必须是稠密数组（不能有 nil 洞），否则 ipairs / # 会在洞里停住；
@@ -976,6 +1028,7 @@ local SIDE_CYCLE = { SIDE_NONE, sides.down, sides.up, sides.north, sides.south, 
 local FIELDS = {
     { kind = "header", label = { "红石 IO", "Redstone IO" } },
     { key = "side_ritual",      label = { "仪式输出", "ritual out" }, kind = "side" },
+    { key = "side_feed_signal", label = { "投料输出", "feed pulse" }, kind = "side" },
     { key = "side_cleanup",     label = { "清理输出", "cleanup out" }, kind = "side" },
 
     { kind = "header", label = { "转运器", "Transposer" } },
