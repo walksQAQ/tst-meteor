@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.8.2-gui"
+local VERSION = "v0.8.3-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -1271,7 +1271,13 @@ local function settingsComponent()
                 local selected = (index == S.sfield)
                 local bg = selected and "cellSelected" or "surface"
 
-                if selected then painter:fill(rect(box.x + 1, y, box.w - 2, 1), bg) end
+                -- 底色只在「这一行的底色变了」时重铺：
+                -- 否则滚动以后旧的高亮行没人擦，会留一条残影
+                S.rowBg = S.rowBg or {}
+                if S.rowBg[index] ~= bg then
+                    painter:fill(rect(box.x + 1, y, box.w - 2, 1), bg)
+                    S.rowBg[index] = bg
+                end
 
                 painter:text(x, y, (selected and "> " or "  ") .. fieldLabel(field),
                     selected and "accent" or "text", bg, labelW)
@@ -1532,6 +1538,7 @@ local function forceRedraw()
     painter:fill(rect(1, 1, W, H), "canvas")
     for _, component_ in ipairs(components) do component_.last = nil end
     S.barFilled = nil
+    S.rowBg = nil          -- 整屏重画后，行底色缓存作废
 end
 
 local function render()
