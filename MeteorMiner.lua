@@ -136,6 +136,7 @@ local DICT = {
         msg_nominer = "没有找到激光陨星采矿场：给控制器接适配器后按 R",
         msg_nored = "没有红石 IO 端口：仪式没法启动",
         msg_notrans = "没有转运器：祭品塞不进去",
+        msg_feed_hint = "提示：仪式只吃「掉在主仪式石上方一格」的物品。投料口如果是箱子/花格箱，里面不会掉出来 —— 换成投掷器并在「投料输出」指定红石口",
         msg_noitem = "祭品缓存箱是空的，等待中",
         msg_noorb = "宝珠箱里没有宝珠，读不到 LP",
         msg_black = "非白名单祭品，丢进垃圾箱",
@@ -205,6 +206,7 @@ local DICT = {
         msg_nominer = "no meteor miner found: attach an adapter, then press R",
         msg_nored = "no redstone port: the ritual cannot be started",
         msg_notrans = "no transposer: cannot feed offerings",
+        msg_feed_hint = "note: the ritual only eats items DROPPED above the master ritual stone. A chest/crate will not drop anything - use a dropper and set the feed pulse side",
         msg_noitem = "offering cache is empty",
         msg_noorb = "no orb in the orb chest, LP unknown",
         msg_black = "offering not whitelisted, sending to trash",
@@ -1705,6 +1707,11 @@ local function main()
     if #S.miners == 0 then say(t("msg_nominer")) end
     if not S.redstone then say(t("msg_nored")) end
     if not S.transposer then say(t("msg_notrans")) end
+
+    -- 没配「投料输出」时提醒一次：如果投料口只是个箱子，仪式不会消耗里面的东西
+    if S.transposer and S.cfg.side_feed ~= nil and S.cfg.side_feed_signal == nil then
+        say(t("msg_feed_hint"))
+    end
 
     local nextState = 0
     local nextDraw = 0
