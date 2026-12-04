@@ -23,7 +23,7 @@ local serialization = require("serialization")
 local sides = require("sides")
 local unicode = require("unicode")
 
-local VERSION = "v0.6.3-gui"
+local VERSION = "v0.6.4-gui"
 local CFG_PATH = "/home/MeteorMiner.cfg"
 local DIAG_PATH = "/home/MeteorMiner-diag.txt"
 
@@ -638,7 +638,8 @@ local function probe()
 
         if entry.maxp > 0 then sawAnything = true end
 
-        local thisWaiting = (entry.maxp == POLL_TICKS)
+        -- 等待陨星时机器跑的是 200 tick 的假配方；有些版本/读数可能给秒数 10
+        local thisWaiting = (entry.maxp == POLL_TICKS) or (entry.maxp == 10)
         if entry.active and entry.maxp > 0 and not thisWaiting then result.mining = true end
         if entry.active then result.active = true end
         if not thisWaiting then waitingEverywhere = false end
@@ -647,8 +648,13 @@ local function probe()
         result.detail = string.format("%d/%d", entry.prog, entry.maxp)
     end
 
-    result.waiting = (not result.mining) and (waitingEverywhere or not sawAnything)
-    if not result.active and not sawAnything then result.waiting = true end
+    if not result.active then
+        -- 机器没在动（关机 / 没电 / 面前没有陨星）也算等待
+        result.waiting = true
+        result.mining = false
+    else
+        result.waiting = (not result.mining) and (waitingEverywhere or not sawAnything)
+    end
     return result
 end
 
@@ -1498,7 +1504,25 @@ local function dumpDiag()
         local okM, maxp = pcall(proxy.getWorkMaxProgress)
         lines[#lines + 1] = string.format("[%d] %s active=%s prog=%s max=%s",
             index, tostring(okName and name or "?"), tostring(active), tostring(prog), tostring(maxp))
+
+        -- 传感器原文也存下来：判断状态时可能用得上
+        local okS, info = pcall(proxy.getSensorInformation)
+        if okS and type(info) == "table" then
+            for _, text in ipairs(info) do
+                lines[#lines + 1] = "    " .. tostring(text):gsub("§.", "")
+            end
+        else
+            lines[#lines + 1] = "    <no getSensorInformation>"
+        end
     end
+
+    local probeInfo = S.probe or {}
+    lines[#lines + 1] = string.format("probe: mining=%s waiting=%s active=%s prog=%s max=%s",
+        tostring(probeInfo.mining), tostring(probeInfo.waiting),
+        tostring(probeInfo.active), tostring(probeInfo.prog), tostring(probeInfo.maxp))
+    lines[#lines + 1] = string.format("side: ritual=%s feed=%s feedSignal=%s trash=%s orb=%s cache=%s",
+        tostring(S.cfg.side_ritual), tostring(S.cfg.side_feed), tostring(S.cfg.side_feed_signal),
+        tostring(S.cfg.side_trash), tostring(S.cfg.side_orb), tostring(S.cfg.side_item_in))
     pcall(function()
         local file = assert(io.open(DIAG_PATH, "w"))
         file:write(table.concat(lines, "\n"))
