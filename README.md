@@ -92,8 +92,16 @@ n = north   s = south   e = east   w = west   u = up   d = down   - = 不接（n
 
 ## 三、安装与运行
 
+先确认仓库已经推上去了（空仓库会 404，安装器会直接告诉你）：
+
+```
+git push -u origin master
+```
+
+然后在 OC 电脑里：
+
 ```lua
-wget https://raw.githubusercontent.com/walksQAQ/gtnh-tst-meteor/main/installer.lua /home/installer.lua
+wget https://raw.githubusercontent.com/walksQAQ/tst-meteor/master/installer.lua /home/installer.lua
 /home/installer.lua
 ```
 
@@ -104,6 +112,7 @@ wget https://raw.githubusercontent.com/walksQAQ/gtnh-tst-meteor/main/installer.l
 ```
 
 需要两个文件：`MeteorMiner.lua`（主程序）、`offerings.lua`（祭品表）。
+仓库名（`tst-meteor` / `gtnh-tst-meteor`）和分支（`master` / `main`）安装器会自己挨个试，改名不影响。
 
 ---
 

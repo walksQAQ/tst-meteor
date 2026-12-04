@@ -21,7 +21,43 @@
 
 ---
 
-## v0.3 · 2026-12-04 · ⏳ 待推送
+## v0.3.1 · 2026-12-04 · ⏳ 待推送
+
+**一句话**：修安装器——仓库名/分支自动探测，失败时把试过的地址和「仓库还没 push」这个最常见原因直接打出来。
+
+**背景**：玩家反馈「安装一直失败」。查下来是两件事叠加：
+1. 安装器把地址写死成 `walksQAQ/gtnh-tst-meteor@main`，而实际仓库叫 **`tst-meteor`**、默认分支是 **`master`** → 404
+2. GitHub 上那个仓库**还是空的**（size 0，没 push 过）→ 就算名字对了也一样 404
+
+**做了什么**
+- 安装器改成候选列表：`tst-meteor` / `gtnh-tst-meteor` × `master` / `main`，挨个试，第一个能下载且能 `loadfile` 编译通过的胜出，并记住它
+- 失败时打印**每一条试过的地址 + 失败原因**（空响应 / 内容不是 Lua / 内容太短），并提示 `git push -u origin master`
+- 下载校验更严：空响应直接判失败；不是 Lua 时把响应前 40 字节打出来（一眼看出是不是 404 页面）
+- README 的 wget 地址改成实际的 `tst-meteor/master`，并加了一句「空仓库会 404」
+
+**文件**
+- `installer.lua`
+- `README.md`：安装章节
+- `CHANGELOG.md`：本节
+
+**验证**
+- `installer.lua` 语法通过
+- 用 GitHub API 确认：`walksQAQ/tst-meteor` 存在、`default_branch = master`、`size = 0`（空仓库），`raw.../main/...` 与 `raw.../master/...` 均 404 —— 与失败现象一致
+
+**建议提交信息**
+```text
+fix: 安装器自动探测仓库名/分支，失败时给出可诊断的信息 (v0.3.1)
+
+- 候选 tst-meteor/gtnh-tst-meteor × master/main 逐个尝试
+- 失败时打印试过的地址与原因，提示先 push
+- README 修正 wget 地址
+```
+
+**用户要做的**：`git push -u origin master`（仓库现在是空的），然后重跑安装器。
+
+---
+
+## v0.3 · 2026-12-04 · 🚧 本地提交 0ca93b9（未推送）
 
 **一句话**：把 LP 识别做扎实——自动认宝珠那一面、多宝珠取最大值、不够就停在「LP 不足」阶段绝不脉冲、读不到就拒绝启动，并且不再刷屏。
 
